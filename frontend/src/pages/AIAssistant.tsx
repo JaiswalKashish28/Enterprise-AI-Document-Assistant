@@ -1,19 +1,17 @@
 import { useState, useEffect, useRef } from "react";
 import { askQuestion } from "../services/api";
-import {Send, Bot, User, FileText, Loader2,} from "lucide-react";
+import {Send, Bot, User, FileText, Loader2, Pencil, Trash2, } from "lucide-react";
 
 interface Source {
     document_name: string;
     page_number: number | string;
     text: string;
 }
-
 interface Message {
     role: "user" | "assistant";
     content: string;
     sources?: Source[];
 }
-
 interface Conversation {
     id: string;
     title: string;
@@ -107,20 +105,60 @@ export default function AIAssistant() {
         setActiveConverstionId(null);
     };
 
+    const handleRenameConversation = (id: string) => {
+        const conversation = conversations.find((chat) => chat.id === id);
+        if (!conversation) return;
+        const newTitle = window.prompt(
+            "Enter a new conversation name:", conversation.title
+        );
+        if(newTitle === null || !newTitle.trim()) return;
+
+        setConversations((prev) => prev.map((chat) => chat.id === id ? {...chat, title:newTitle.trim()}
+    : chat));
+    };
+
+    const handleDeleteConversation = (id: string) => {
+        const confirmed = window.confirm("Are you sure you want to delete this conversation?");
+        if (!confirmed) return;
+        setConversations((prev) => prev.filter((chat) => chat.id !== id));
+        if(activeConversationId === id) {
+            setActiveConverstionId(null);
+            setMessages([]);
+            setQuestion("");
+        }
+    };
+
     return (
         <div className="assistant-page">
             <div className="chat-sidebar">
                 <button className="new-chat-button" onClick={handleNewChat}> +New Chat</button>
                 <h3>Recent Chats</h3>
-                <div className="converstion-list">
+                <div className="conversation-list">
+                    {conversations.length === 0 && (
+                        <p className="no-conversations">No conversations yet</p>
+                    )}
                     {conversations.map((conversation) => (
-                        <button key={conversation.id} className="conversation-item" onClick={() => {
-                            setActiveConverstionId(conversation.id);
-                            setMessages(conversation.messages);
-                            setQuestion("");
-                        }}>
-                            {conversation.title}
-                        </button>
+                        <div key={conversation.id} className={`conversation-row ${conversation.id === activeConversationId ? "active" : ""}`}>
+                            <button className="conversation-item" onClick={() => {
+                                setActiveConverstionId(conversation.id);
+                                setMessages(conversation.messages);
+                                setQuestion("");
+                            }} >
+                                <span>{conversation.title}</span>
+                            </button>
+                            <div className="conversation-actions">
+                                <button className="conversation-action" title="Rename conversation" onClick={() =>
+                                    handleRenameConversation(conversation.id)
+                                }>
+                                    <Pencil size={15} />
+                                </button>
+                                <button className="conversation-action delete" title="Delete conversation" onClick={() => 
+                                handleDeleteConversation(conversation.id)
+                                } >
+                                    <Trash2 size={15} />
+                                </button>
+                            </div>
+                        </div>
                     ))}
                 </div>
             </div>
@@ -154,7 +192,7 @@ export default function AIAssistant() {
                         )}
 
                         {messages.map((message, index) => (
-                            <div key={index} className={`message $ {message.role}`}>
+                            <div key={index} className={`message ${message.role}`}>
                                 <div className="message-icon">
                                     {message.role === "user" ? (
                                         <User size={18} />
@@ -196,7 +234,7 @@ export default function AIAssistant() {
                     disabled = {loading}
                     />
 
-                    <button onClick={() => handleSend} disabled={loading || !question.trim()}>
+                    <button onClick={() => handleSend()} disabled={loading || !question.trim()}>
                         <Send size={18} />
                     </button>
                 </div>

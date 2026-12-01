@@ -17,3 +17,32 @@ body {
 button, input {
   font: inherit;
 }
+
+.sidebar::-webkit-scrollbar,
+.dashboard-content::-webkit-scrollbar,
+.documents-page::-webkit-scrollbar,
+.chat-messages::-webkit-scrollbar,
+.chat-sidebar::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.sidebar::-webkit-scrollbar-thumb {
+  background: #2a3a56;
+  border-radius: 8px;
+}
+
+.dashboard-content::-webkit-scrollbar-thumb,
+.documents-page::-webkit-scrollbar-thumb,
+.chat-messages::-webkit-scrollbar-thumb,
+.chat-sidebar::-webkit-scrollbar-thumb {
+  background: #cbd4e3;
+  border-radius: 8px;
+}
+
+.dashboard-content::-webkit-scrollbar-track,
+.documents-page::-webkit-scrollbar-track,
+.chat-messages::-webkit-scrollbar-track,
+.chat-sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}

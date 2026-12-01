@@ -56,7 +56,7 @@ function App() {
         {/*Header */}
         <header className='topbar'>
           <div>
-            <p className='breadcrumb'>Workspace / Dashboard</p>
+            <p className='breadcrumb'>Workspace / {activePage}</p>
           </div>
           <div className='topbar-actions'>
             <div className='search-box'>
