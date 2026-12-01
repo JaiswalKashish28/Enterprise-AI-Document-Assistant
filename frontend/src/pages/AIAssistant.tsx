@@ -1,0 +1,206 @@
+import { useState, useEffect, useRef } from "react";
+import { askQuestion } from "../services/api";
+import {Send, Bot, User, FileText, Loader2,} from "lucide-react";
+
+interface Source {
+    document_name: string;
+    page_number: number | string;
+    text: string;
+}
+
+interface Message {
+    role: "user" | "assistant";
+    content: string;
+    sources?: Source[];
+}
+
+interface Conversation {
+    id: string;
+    title: string;
+    messages: Message[];
+    updatedAt: string;
+}
+
+export default function AIAssistant() {
+    const [question, setQuestion] = useState("");
+    const [messages, setMessages] = useState<Message[]>(() => {
+        const savedMessages = localStorage.getItem("documind_chat");
+        return savedMessages ? JSON.parse(savedMessages) : [];
+    });
+    const [loading, setLoading] = useState(false);
+    const [conversations, setConversations] = useState<Conversation[]>(() => {
+        const saved = localStorage.getItem("documind_conversations");
+        return saved ? JSON.parse(saved) : [];
+    });
+    const [activeConversationId, setActiveConverstionId] = useState<string | null>(null);
+
+    useEffect(() => {
+        localStorage.setItem("documind_chat", JSON.stringify(messages));
+    }, [messages]);
+    const messagesEndRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        localStorage.setItem("documind_conversations", JSON.stringify(conversations));
+    }, [conversations]);
+
+    useEffect(() => {
+        if(!activeConversationId) return;
+        setConversations((prev) => prev.map((conversation) => conversation.id === activeConversationId ? {
+            ...conversation,
+            messages,
+            updatedAt: new Date().toISOString(),
+        }: conversation
+    ));
+    }, [messages, activeConversationId]);
+
+    useEffect(() => {
+        messagesEndRef.current?.scrollIntoView({
+            behavior: "smooth",
+        });
+    }, [messages, loading]);
+    const handleSend = async (prompt?: string) => {
+        const currentQuestion = (prompt ?? question).trim();
+        if (!currentQuestion || loading)
+            return;
+        if(!activeConversationId) {
+            const newId = crypto.randomUUID();
+            setActiveConverstionId(newId);
+            setConversations((prev) => [
+                {
+                    id: newId,
+                    title: currentQuestion.slice(0,40),
+                    messages: [{
+                        role: "user",
+                        content: currentQuestion,
+                    },],
+                    updatedAt: new Date().toISOString(),
+                },
+                ...prev,
+            ]);
+        }
+        setMessages((prev) => [
+            ...prev, {role: "user", content: currentQuestion},
+        ]);
+        setQuestion("");
+        setLoading(true);
+
+        try {
+            const data = await askQuestion(currentQuestion);
+            setMessages((prev) => [
+                ...prev,
+                {role: "assistant", content: data.answer, sources: data.sources || [],},
+            ]);
+        } catch(error) {
+            console.error("Chat error:", error);
+            setMessages((prev) => [
+                ...prev,
+                {role: "assistant", content: "Unable to process your question. Please try again.",},
+            ]);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleNewChat = () => {
+        setMessages([]);
+        setQuestion("");
+        setActiveConverstionId(null);
+    };
+
+    return (
+        <div className="assistant-page">
+            <div className="chat-sidebar">
+                <button className="new-chat-button" onClick={handleNewChat}> +New Chat</button>
+                <h3>Recent Chats</h3>
+                <div className="converstion-list">
+                    {conversations.map((conversation) => (
+                        <button key={conversation.id} className="conversation-item" onClick={() => {
+                            setActiveConverstionId(conversation.id);
+                            setMessages(conversation.messages);
+                            setQuestion("");
+                        }}>
+                            {conversation.title}
+                        </button>
+                    ))}
+                </div>
+            </div>
+            <div className="assistant-main">
+                <div className="assistant-header">
+                    <div>
+                        <h1>AI Assistant</h1>
+                        <p>Ask questions about your uploaded documents.</p>
+                    </div>
+                    <button className="clear-chat-button" onClick={() => {
+                        setMessages([]);
+                        setQuestion("");
+                    }}
+                    disabled={loading || messages.length === 0}>
+                        Clear Chat
+                    </button>
+                </div>
+                <div className="chat-container">
+                    <div className="chat-messages">
+                        {messages.length === 0 && (
+                            <div className="chat-empty">
+                                <Bot size={42} />
+                                <h2>How can I help you?</h2>
+                                <p>Ask anything about your uploaded documents.</p>
+                                <button className="suggested-question" onClick={() => 
+                                    handleSend("What is the company policy about leave?")}
+                                    disabled={loading}>
+                                    What is the company policy about leave?
+                                </button>
+                            </div>
+                        )}
+
+                        {messages.map((message, index) => (
+                            <div key={index} className={`message $ {message.role}`}>
+                                <div className="message-icon">
+                                    {message.role === "user" ? (
+                                        <User size={18} />
+                                    ): (
+                                        <Bot size={18} />
+                                    )}
+                                </div>
+                                <div className="message-content">
+                                    <p>{message.content}</p>
+                                    {message.sources && message.sources.length > 0 && (
+                                        <div className="sources">
+                                            <h4> <FileText size={16} />Sources</h4>
+                                            {message.sources.map((source, i) => (
+                                                <div className="source-item" key={i}>
+                                                    <strong>{source.document_name}</strong>
+                                                    <span>Page {source.page_number}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        ))}
+
+                        {loading && (
+                            <div className="loading-message">
+                                <Loader2 size={18} className="spin" /> Analyzing your documents... 
+                            </div>
+                        )}
+                        <div ref={messagesEndRef} />
+                    </div>
+                </div>
+                <div className="chat-input-area">
+                    <input type="text" placeholder="Ask a question about your documents..." value={question} 
+                    onChange={(e) => setQuestion(e.target.value)}
+                    onKeyDown={(e) => {
+                        if(e.key === "Enter") handleSend();
+                    }}
+                    disabled = {loading}
+                    />
+
+                    <button onClick={() => handleSend} disabled={loading || !question.trim()}>
+                        <Send size={18} />
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+}
