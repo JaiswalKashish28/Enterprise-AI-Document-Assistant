@@ -1,17 +1,32 @@
+from urllib.parse import parse_qs, urlparse
+
 from openai import AzureOpenAI 
 from app.core.config import settings
 
 class AzureOpenAIService:
     def __init__(self):
+        parsed = urlparse(settings.revin_insights_azure_openai_endpoint)
+        path_parts = [part for part in parsed.path.split("/") if part]
+
+        deployment_name = None
+        if "deployments" in path_parts:
+            deployment_index = path_parts.index("deployments")
+            if deployment_index + 1 < len(path_parts):
+                deployment_name = path_parts[deployment_index + 1]
+
+        api_version = parse_qs(parsed.query).get("api-version", [settings.revin_insights_azure_api_version])[0]
+        resource_endpoint = f"{parsed.scheme}://{parsed.netloc}"
+
         self.client = AzureOpenAI(
-            azure_endpoint= settings.revin_insights_azure_openai_endpoint,
-            api_key = settings.revin_insights_azure_openai_apikey,
-            api_version= settings.revin_insights_azure_api_version
+            azure_endpoint=resource_endpoint,
+            api_key=settings.revin_insights_azure_openai_apikey,
+            api_version=api_version,
         )
+        self.deployment_name = deployment_name or settings.revin_insights_azure_api_model
 
     def generate_answer(self, question: str, context: str):
-        response= self.client.chat.completions.create(
-            model=settings.revin_insights_azure_api_model,
+        response = self.client.chat.completions.create(
+            model=self.deployment_name,
             messages=[
                 {
                     "role": "system",

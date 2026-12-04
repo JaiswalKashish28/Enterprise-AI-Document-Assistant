@@ -23,7 +23,7 @@ class VectorStore:
         documents = []
         metadatas = []
 
-        for index, chunk in enumerate(chunks):
+        for chunk in chunks:
             ids.append(f"{chunk['document_name']}_{chunk['chunk_id']}")
             documents.append(chunk["text"])
             metadata = {"document_name": chunk["document_name"], "chunk_id": chunk["chunk_id"]}

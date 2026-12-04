@@ -1,17 +1,30 @@
+from types import SimpleNamespace
+
 from app.services.llm_service import LLMService
 
-llm = LLMService()
 
-context = """
-COMPANY LEAVE POLICY
-1. Employees are entitled to 18 days of paid leave annually.
-2. Employees must submit leave requests at least 3 working days in advance.
-3. Emergency leave requires manager approval.
-"""
+def test_generate_answer(monkeypatch):
+    captured = {}
 
-question = "How many paid leaves can employees take?"
+    class MockMessages:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            block = SimpleNamespace(type="text", text="Employees receive 18 days of paid leave annually.")
+            return SimpleNamespace(content=[block])
 
-answer = llm.generate_answer(question=question, context= context)
+    class MockAnthropicFoundry:
+        def __init__(self, **kwargs):
+            captured["constructor"] = kwargs
+            self.messages = MockMessages()
 
-print("\nCLAUDE RESPONSE")
-print(answer)
+    monkeypatch.setattr("app.services.llm_service.AnthropicFoundry", MockAnthropicFoundry)
+
+    llm = LLMService()
+    answer = llm.generate_answer(
+        question="How many paid leaves can employees take?",
+        context="Employees are entitled to 18 days of paid leave annually.",
+    )
+
+    assert answer == "Employees receive 18 days of paid leave annually."
+    assert "Do not invent information" in captured["system"]
+    assert "How many paid leaves" in captured["messages"][0]["content"]

@@ -1,34 +1,16 @@
-from app.services.embedding_service import EmbeddingService
+import pytest
+
 from app.services.similarity_service import cosine_similarity
 
-service = EmbeddingService()
 
-texts = [
-    "Employees are entitled to 18 days of paid leave annually.",
-    "Employees must submit leave requests 3 working days in advance.",
-    "Emergency leave requires manager approval."
-]
+def test_cosine_similarity():
+    assert cosine_similarity([1.0, 0.0], [1.0, 0.0]) == pytest.approx(1.0)
+    assert cosine_similarity([1.0, 0.0], [0.0, 1.0]) == pytest.approx(0.0)
 
-document_embeddings = service.generate_embeddings(texts)
 
-query = "How many paid leaves can employees take?"
+def test_cosine_similarity_rejects_invalid_vectors():
+    with pytest.raises(ValueError):
+        cosine_similarity([1.0], [1.0, 0.0])
 
-query_embedding = service.generate_query_embeddings(query)
-
-print("\nSEMANTIC SEARCH RESULTS")
-
-results = []
-
-for i, embedding in enumerate(document_embeddings):
-    score = cosine_similarity(query_embedding, embedding)
-    results.append({
-        "text": texts[i],
-        "score": score
-    })
-
-results.sort(key=lambda item: item["score"], reverse=True)
-
-for rank, result in enumerate(results, start=1):
-    print(f"\nRank: {rank}")
-    print(f"Similarity: {result['score']:.4f}")
-    print(f"Document: {result['text']}")
+    with pytest.raises(ValueError):
+        cosine_similarity([0.0, 0.0], [1.0, 0.0])

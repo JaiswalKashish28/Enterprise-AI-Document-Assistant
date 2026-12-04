@@ -41,3 +41,27 @@ def ask_document(question: str):
 if __name__ == "__main__":
     question = "How many paid leaves can employees take?"
     ask_document(question)
+
+from app.services.rag_service import RAGService, rerank_results
+
+
+def test_rerank_results():
+    results = [
+        {"text": "General policy text", "distance": 0.2},
+        {"text": "Employees receive 18 days of paid leave annually", "distance": 0.1},
+    ]
+
+    reranked = rerank_results("How many paid leave days", results)
+
+    assert reranked[0]["text"].startswith("Employees")
+    assert "rerank_score" in reranked[0]
+
+
+def test_ask_document_returns_no_relevant_information(monkeypatch):
+    rag = RAGService()
+    monkeypatch.setattr(rag.embedding_service, "generate_query_embeddings", lambda question: [1.0, 0.0])
+    monkeypatch.setattr(rag.vector_store, "search", lambda query_embedding, top_k=10: [])
+
+    result = rag.ask_document("How many paid leaves")
+
+    assert result == {"answer": "No relevant information found.", "sources": []}

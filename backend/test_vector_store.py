@@ -1,44 +1,65 @@
-from app.services.embedding_service import EmbeddingService
+import chromadb
+import pytest
+
 from app.services.vector_store import VectorStore
 
-embedding_service = EmbeddingService()
-vector_store = VectorStore()
 
-chunks = [ {
-    "chunk_id": 1,
-    "document_name": "company_policy.txt",
-    "page_number": 1,
-    "text": "Employees receive 18 days of paid leave annually."
-    },
-    {
-        "chunk_id": 2,
-        "document_name": "company_policy.txt",
-        "page_number": 1,
-        "text": "Leave requests must be submitted 3 working days in advance."
-    },
-    {
-        "chunk_id": 3,
-        "document_name": "company_policy.txt",
-        "page_number": 1,
-        "text": "Emergency leave requires manager approval."
-    }
-]
+@pytest.fixture
+def vector_store(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.vector_store.chromadb.PersistentClient",
+        lambda path: chromadb.EphemeralClient(),
+    )
+    return VectorStore()
 
-texts = [chunk["text"] for chunk in chunks]
 
-embeddings = embedding_service.generate_embeddings(texts)
-print("Embeddings generated:", len(embeddings))
+def test_add_documents_and_search(vector_store):
+    chunks = [
+        {
+            "chunk_id": 1,
+            "document_name": "company_policy.txt",
+            "page_number": 1,
+            "text": "Employees receive 18 days of paid leave annually.",
+        },
+        {
+            "chunk_id": 2,
+            "document_name": "company_policy.txt",
+            "page_number": 1,
+            "text": "Leave requests must be submitted 3 working days in advance.",
+        },
+        {
+            "chunk_id": 3,
+            "document_name": "company_policy.txt",
+            "page_number": 1,
+            "text": "Emergency leave requires manager approval.",
+        },
+    ]
+    embeddings = [
+        [1.0, 0.0, 0.0],
+        [0.8, 0.6, 0.0],
+        [0.0, 1.0, 0.0],
+    ]
 
-count = vector_store.add_documents(chunks, embeddings)
-print("Chunks stored in ChromaDB:", count)
+    count = vector_store.add_documents(chunks, embeddings)
 
-query = "How many paid leaves can employees take?"
+    assert count == 3
+    results = vector_store.search([1.0, 0.0, 0.0], top_k=3)
 
-query_embedding = embedding_service.generate_query_embeddings(query)
-results = vector_store.search(query_embedding, top_k=3)
-print("\nSEMANTIC SEARCH RESULTS")
-for i in range(len(results["ids"][0])):
-    print("\nRank:", i+1)
-    print("Document:", results["documents"][0][i])
-    print("Metadata:", results["metadatas"][0][i])
-    print("Distance:", results["distances"][0][i])
+    assert len(results) == 3
+    assert results[0]["text"] == chunks[0]["text"]
+    assert results[0]["metadata"]["document_name"] == "company_policy.txt"
+    assert isinstance(results[0]["distance"], float)
+
+
+def test_delete_document(vector_store):
+    chunks = [{
+        "chunk_id": 1,
+        "document_name": "delete_me.txt",
+        "page_number": None,
+        "text": "Temporary document content.",
+    }]
+
+    vector_store.add_documents(chunks, [[1.0, 0.0, 0.0]])
+
+    assert vector_store.delete_document("delete_me.txt") == 1
+    assert vector_store.delete_document("delete_me.txt") == 0

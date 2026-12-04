@@ -1,31 +1,20 @@
 from app.services.embedding_service import EmbeddingService
 
-embedding_service = EmbeddingService()
-texts = [
-    "Employees are entitled to 18 days of paid leave annually.",
-    "Employees must submit leave requests 3 working days in advance.",
-    "Emergency leave requires manager approval."
-]
 
-embeddings = embedding_service.generate_embeddings(texts)
+def test_embedding_dimensions_and_query(monkeypatch):
+    service = EmbeddingService()
 
-print("\n Document Embeddings")
-for index, embedding in enumerate(embeddings, start=1):
-    print(f"\n--- Embedding {index} ---")
-    print("Vector dimensions:", len(embedding))
-    print("First 10 values:", embedding[:10])
+    def mock_embed(self, texts):
+        assert texts
+        return [[0.1, 0.2, 0.3] for _ in texts]
 
-query = "How many paid leaves can employees take?"
+    monkeypatch.setattr(EmbeddingService, "_embed", mock_embed)
 
-query_embedding = embedding_service.generate_query_embeddings(query)
+    embeddings = service.generate_embeddings([
+        "Employees are entitled to 18 days of paid leave annually.",
+        "Employees must submit leave requests 3 working days in advance.",
+    ])
+    query_embedding = service.generate_query_embeddings("How many paid leaves can employees take?")
 
-print("\n--- Query Embedding ---")
-print("Vector dimensions:", len(query_embedding))
-print("First 10 values:", query_embedding[:10])
-
-assert all(
-    len(vector) == len(query_embedding)
-    for vector in embeddings
-)
-
-print("\nSUCCESS: Embeddings generated!")
+    assert len(embeddings) == 2
+    assert all(len(vector) == len(query_embedding) for vector in embeddings)

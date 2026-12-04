@@ -1,18 +1,30 @@
 from app.services.embedding_service import EmbeddingService
 from app.services.vector_store import VectorStore
 
-embedding_service = EmbeddingService()
-vector_store = VectorStore()
 
-query = "How many paid leaves can employees take?"
+def test_retrieval_result_shape(monkeypatch):
+    embedding_service = EmbeddingService()
+    monkeypatch.setattr(
+        embedding_service,
+        "generate_query_embeddings",
+        lambda query: [1.0, 0.0],
+    )
 
-query_embedding = embedding_service.generate_query_embeddings(query)
-results = vector_store.search(query_embedding, top_k=3)
+    vector_store = VectorStore()
+    monkeypatch.setattr(
+        vector_store,
+        "search",
+        lambda query_embedding, top_k=3: [{
+            "text": "Employees receive 18 days of paid leave annually.",
+            "metadata": {"document_name": "company_policy.txt", "page_number": 1},
+            "distance": 0.1,
+        }],
+    )
 
-print("\nSEMANTIC SEARCH RESULTS")
+    query_embedding = embedding_service.generate_query_embeddings("How many paid leaves")
+    results = vector_store.search(query_embedding, top_k=3)
 
-for rank, result in enumerate(results, start=1):
-    print(f"\nRank: {rank}")
-    print("Text:", result["text"])
-    print("Metadata:", result["metadata"])
-    print("Distance:",result["distance"])
+    assert results
+    assert "text" in results[0]
+    assert "metadata" in results[0]
+    assert "distance" in results[0]

@@ -42,16 +42,6 @@ export default function AIAssistant() {
     }, [conversations]);
 
     useEffect(() => {
-        if(!activeConversationId) return;
-        setConversations((prev) => prev.map((conversation) => conversation.id === activeConversationId ? {
-            ...conversation,
-            messages,
-            updatedAt: new Date().toISOString(),
-        }: conversation
-    ));
-    }, [messages, activeConversationId]);
-
-    useEffect(() => {
         messagesEndRef.current?.scrollIntoView({
             behavior: "smooth",
         });
@@ -127,6 +117,18 @@ export default function AIAssistant() {
             setQuestion("");
         }
     };
+
+    useEffect(() => {
+        if(!activeConversationId) return;
+        queueMicrotask(() => {
+            setConversations((prev) => prev.map((conversation) => conversation.id === activeConversationId ? {
+                ...conversation,
+                messages,
+                updatedAt: new Date().toISOString(),
+            }: conversation
+        ));
+        });
+    }, [messages, activeConversationId]);
 
     return (
         <div className="assistant-page">

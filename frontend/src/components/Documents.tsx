@@ -9,7 +9,7 @@ interface Document {
 
 function Documents() {
     const [documents, setDocuments] = useState<Document[]>([]);
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(true);
     const [uploading, setUploading] = useState(false);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
@@ -29,7 +29,17 @@ function Documents() {
         }
     };
     useEffect(() => {
-        fetchDocuments();
+        void (async () => {
+            try {
+                const data = await listDocuments();
+                setDocuments(data.documents || []);
+            } catch (err) {
+                console.error(err);
+                setError("Unable to load documents.");
+            } finally {
+                setLoading(false);
+            }
+        })();
     }, []);
 
     const handleUpload = async (

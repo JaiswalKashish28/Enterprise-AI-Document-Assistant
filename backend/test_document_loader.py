@@ -1,21 +1,21 @@
+from pathlib import Path
+
+import pytest
+
 from app.services.document_loader import load_document
 
-files = ["sample_documents/company_policy.txt", "sample_documents/company_policy.pdf", "sample_documents/company_policy.docx"]
 
-for file_path in files:
-    print("\n" + "=" * 50)
-    print("Testing:", file_path)
+SAMPLE_DOCUMENTS = Path(__file__).parent / "sample_documents"
 
-    try:
-        pages = load_document(file_path)
 
-        for page in pages:
-            print("Page:", page["page_number"])
-            print("Text:", page["text"])
+@pytest.mark.parametrize("filename", [
+    "company_policy.txt",
+    "company_policy.pdf",
+    "company_policy.docx",
+])
+def test_load_supported_document(filename):
+    pages = load_document(str(SAMPLE_DOCUMENTS / filename))
 
-            print("STATUS: SUCCESS")
-
-    except Exception as error:
-        print("STATUS: FAILED")
-        print("Error:", error)
+    assert pages
+    assert any(page["text"].strip() for page in pages)
 
