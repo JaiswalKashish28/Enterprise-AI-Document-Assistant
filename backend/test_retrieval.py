@@ -14,7 +14,7 @@ def test_retrieval_result_shape(monkeypatch):
     monkeypatch.setattr(
         vector_store,
         "search",
-        lambda query_embedding, top_k=3: [{
+        lambda query_embedding, top_k=3, owner_id=None: [{
             "text": "Employees receive 18 days of paid leave annually.",
             "metadata": {"document_name": "company_policy.txt", "page_number": 1},
             "distance": 0.1,
@@ -22,7 +22,7 @@ def test_retrieval_result_shape(monkeypatch):
     )
 
     query_embedding = embedding_service.generate_query_embeddings("How many paid leaves")
-    results = vector_store.search(query_embedding, top_k=3)
+    results = vector_store.search(query_embedding, top_k=3, owner_id=101)
 
     assert results
     assert "text" in results[0]

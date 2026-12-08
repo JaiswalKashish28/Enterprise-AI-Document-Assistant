@@ -35,15 +35,15 @@ def test_add_documents_and_search(vector_store):
         },
     ]
     embeddings = [
-        [1.0, 0.0, 0.0],
-        [0.8, 0.6, 0.0],
-        [0.0, 1.0, 0.0],
+        [1.0, 0.0],
+        [0.8, 0.6],
+        [0.0, 1.0],
     ]
 
-    count = vector_store.add_documents(chunks, embeddings)
+    count = vector_store.add_documents(chunks, embeddings, owner_id=101)
 
     assert count == 3
-    results = vector_store.search([1.0, 0.0, 0.0], top_k=3)
+    results = vector_store.search([1.0, 0.0], top_k=3, owner_id=101)
 
     assert len(results) == 3
     assert results[0]["text"] == chunks[0]["text"]
@@ -59,7 +59,7 @@ def test_delete_document(vector_store):
         "text": "Temporary document content.",
     }]
 
-    vector_store.add_documents(chunks, [[1.0, 0.0, 0.0]])
+    vector_store.add_documents(chunks, [[1.0, 0.0]], owner_id=101)
 
-    assert vector_store.delete_document("delete_me.txt") == 1
-    assert vector_store.delete_document("delete_me.txt") == 0
+    assert vector_store.delete_document("delete_me.txt", owner_id=202) == 0
+    assert vector_store.delete_document("delete_me.txt", owner_id=101) == 1

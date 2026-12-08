@@ -60,8 +60,13 @@ def test_rerank_results():
 def test_ask_document_returns_no_relevant_information(monkeypatch):
     rag = RAGService()
     monkeypatch.setattr(rag.embedding_service, "generate_query_embeddings", lambda question: [1.0, 0.0])
-    monkeypatch.setattr(rag.vector_store, "search", lambda query_embedding, top_k=10: [])
 
-    result = rag.ask_document("How many paid leaves")
+    def isolated_search(query_embedding, top_k=10, owner_id=None):
+        assert owner_id == 101
+        return []
+
+    monkeypatch.setattr(rag.vector_store, "search", isolated_search)
+
+    result = rag.ask_document("How many paid leaves", owner_id=101)
 
     assert result == {"answer": "No relevant information found.", "sources": []}

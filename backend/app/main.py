@@ -1,6 +1,9 @@
 from fastapi import FastAPI
 from app.api.chat_routes import router as chat_router
 from app.api.document_routes import router as document_router
+from app.api.auth_routes import router as auth_router
+from app.api.protected_test_routes import router as protected_test_router
+from app.api.conversation_routes import router as conversation_router
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(
@@ -33,3 +36,6 @@ def health():
 
 app.include_router(chat_router)
 app.include_router(document_router)
+app.include_router(auth_router)
+app.include_router(protected_test_router)
+app.include_router(conversation_router)

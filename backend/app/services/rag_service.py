@@ -32,11 +32,11 @@ class RAGService:
         self.vector_store = VectorStore()
         self.llm_service = AzureOpenAIService()
 
-    def ask_document(self, question: str) -> dict:
+    def ask_document(self, question: str, owner_id: int) -> dict:
         query_embedding = (
             self.embedding_service.generate_query_embeddings(question)
         )
-        retrieved_results = self.vector_store.search(query_embedding, top_k=10)
+        retrieved_results = self.vector_store.search(query_embedding, top_k=10, owner_id=owner_id)
 
         results = rerank_results(question, retrieved_results)
         if results:
