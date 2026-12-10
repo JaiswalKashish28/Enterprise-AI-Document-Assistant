@@ -1,5 +1,14 @@
-import { useEffect, useState } from "react";
-import { uploadDocument, listDocuments, deleteDocument } from "../services/api";
+import axios from "axios";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+    deleteDocument,
+    getApiErrorMessage,
+    getDocumentProcessingStatus,
+    listDocuments,
+    uploadDocument,
+    type DocumentProcessingStatusResponse,
+} from "../services/api";
+import { pollDocumentProcessingStatus } from "../services/documentStatus";
 
 interface Document {
     document_name: string;
@@ -13,8 +22,10 @@ function Documents() {
     const [uploading, setUploading] = useState(false);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
+    const [uploadStatus, setUploadStatus] = useState<DocumentProcessingStatusResponse | null>(null);
+    const pollingController = useRef<AbortController | null>(null);
 
-    const fetchDocuments = async () => {
+    const fetchDocuments = useCallback(async () => {
         try {
             setLoading(true);
             setError("");
@@ -27,19 +38,31 @@ function Documents() {
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
+
     useEffect(() => {
+        let mounted = true;
         void (async () => {
             try {
                 const data = await listDocuments();
-                setDocuments(data.documents || []);
-            } catch (err) {
-                console.error(err);
-                setError("Unable to load documents.");
+                if (mounted) {
+                    setDocuments(data.documents || []);
+                }
+            } catch (loadError) {
+                console.error(loadError);
+                if (mounted) {
+                    setError("Unable to load documents.");
+                }
             } finally {
-                setLoading(false);
+                if (mounted) {
+                    setLoading(false);
+                }
             }
         })();
+        return () => {
+            mounted = false;
+            pollingController.current?.abort();
+        };
     }, []);
 
     const handleUpload = async (
@@ -48,18 +71,80 @@ function Documents() {
         const file = event.target.files?.[0];
         
         if(!file) return;
+        pollingController.current?.abort();
+        const controller = new AbortController();
+        pollingController.current = controller;
         setUploading(true);
         setMessage("");
         setError("");
+        setUploadStatus({
+            document_name: file.name,
+            status: "pending",
+            error_message: null,
+            total_chunks: 0,
+        });
+
+        let uploadSettled = false;
+        let latestStatus: DocumentProcessingStatusResponse | null = null;
+        const statusPromise = pollDocumentProcessingStatus({
+            documentName: file.name,
+            signal: controller.signal,
+            isUploadSettled: () => uploadSettled,
+            onStatus: (status) => {
+                latestStatus = status;
+                setUploadStatus(status);
+            },
+        }).catch(() => null);
 
         try {
             const result = await uploadDocument(file);
-            setMessage(result.message || "Document uploaded successfully!");
+            uploadSettled = true;
+            const status = await statusPromise;
+            if (status?.status === "failed") {
+                setError("");
+                setMessage("");
+            } else {
+                if (status?.status !== "completed") {
+                    setUploadStatus({
+                        document_name: file.name,
+                        status: "completed",
+                        error_message: null,
+                        total_chunks: result.total_chunks,
+                    });
+                }
+                setMessage(result.message || "Document uploaded successfully!");
+            }
             await fetchDocuments();
-        } catch (err) {
-            console.error(err);
-            setError("Document upload failed. Please try again.");
+        } catch (uploadError) {
+            uploadSettled = true;
+            controller.abort();
+            const status = await getDocumentProcessingStatus(file.name).catch(() => latestStatus);
+            if (status) {
+                setUploadStatus(status);
+            }
+            if (status?.status === "failed") {
+                setError("");
+                setMessage("");
+            } else if (status?.status === "completed") {
+                setError("");
+                setMessage("Document uploaded successfully!");
+            } else {
+                const errorMessage = getApiErrorMessage(uploadError, "Document upload failed. Please try again.");
+                if (axios.isAxiosError(uploadError) && uploadError.response) {
+                    setUploadStatus({
+                        document_name: file.name,
+                        status: "failed",
+                        error_message: errorMessage,
+                        total_chunks: status?.total_chunks ?? 0,
+                    });
+                }
+                setError(errorMessage);
+            }
         } finally {
+            controller.abort();
+            if (pollingController.current === controller) {
+                pollingController.current = null;
+            }
             setUploading(false);
             event.target.value = "";
         }
@@ -88,11 +173,21 @@ function Documents() {
                     <p>Upload and manage your Knowledge base.</p>
                 </div>
                 <label className="upload-button">
-                    {uploading ? "Uploading...": "+ Upload Document"}
+                    {uploading ? "Processing...": "+ Upload Document"}
                     <input type="file" accept=".pdf,.docx,.txt" hidden disabled={uploading} onChange={handleUpload} />
                 </label>
             </div>
 
+            {uploadStatus && (
+                <p className={`upload-status ${uploadStatus.status}`} role="status" aria-live="polite">
+                    {uploadStatus.status === "pending" && `Queued ${uploadStatus.document_name} for processing...`}
+                    {uploadStatus.status === "processing" && `Processing ${uploadStatus.document_name}...`}
+                    {uploadStatus.status === "completed" && `${uploadStatus.document_name} processed successfully.`}
+                    {uploadStatus.status === "failed" && (
+                        `Processing failed: ${uploadStatus.error_message || "Please try again."}`
+                    )}
+                </p>
+            )}
             {message && <p className="success-message">{message}</p>}
             {error && <p className="error-message">{error}</p>}
             <div className="document-stats"><h3>Total Documents: {documents.length}</h3></div>

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { askQuestion } from "../services/api";
 import {Send, Bot, User, FileText, Loader2, Pencil, Trash2, } from "lucide-react";
+import { useAuth } from "../auth/authContext";
 
 interface Source {
     document_name: string;
@@ -20,26 +21,29 @@ interface Conversation {
 }
 
 export default function AIAssistant() {
+    const { user } = useAuth();
+    const chatStorageKey = `documind_chat_${user?.id ?? "anonymous"}`;
+    const conversationsStorageKey = `documind_conversations_${user?.id ?? "anonymous"}`;
     const [question, setQuestion] = useState("");
     const [messages, setMessages] = useState<Message[]>(() => {
-        const savedMessages = localStorage.getItem("documind_chat");
+        const savedMessages = localStorage.getItem(chatStorageKey);
         return savedMessages ? JSON.parse(savedMessages) : [];
     });
     const [loading, setLoading] = useState(false);
     const [conversations, setConversations] = useState<Conversation[]>(() => {
-        const saved = localStorage.getItem("documind_conversations");
+        const saved = localStorage.getItem(conversationsStorageKey);
         return saved ? JSON.parse(saved) : [];
     });
     const [activeConversationId, setActiveConverstionId] = useState<string | null>(null);
 
     useEffect(() => {
-        localStorage.setItem("documind_chat", JSON.stringify(messages));
-    }, [messages]);
+        localStorage.setItem(chatStorageKey, JSON.stringify(messages));
+    }, [messages, chatStorageKey]);
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
-        localStorage.setItem("documind_conversations", JSON.stringify(conversations));
-    }, [conversations]);
+        localStorage.setItem(conversationsStorageKey, JSON.stringify(conversations));
+    }, [conversations, conversationsStorageKey]);
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({

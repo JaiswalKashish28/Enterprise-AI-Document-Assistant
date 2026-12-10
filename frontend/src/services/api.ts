@@ -1,18 +1,139 @@
 import axios from "axios";
 
+export const ACCESS_TOKEN_KEY = "documind_access_token";
+export const AUTH_SESSION_EXPIRED_EVENT = "documind:auth-session-expired";
+
 const api = axios.create({
-    baseURL: "http://127.0.0.1:8080",
+    baseURL: import.meta.env.VITE_API_BASE_URL?.trim() || undefined,
     headers: {
         Accept: "application/json"
     },
 });
 
+export interface AuthUser {
+    id: number;
+    email: string;
+    is_active: boolean;
+    created_at: string;
+}
+
+interface LoginResponse {
+    access_token: string;
+    token_type: string;
+}
+
+interface RegisterResponse {
+    message: string;
+    user: AuthUser;
+}
+
+interface MessageResponse {
+    message: string;
+}
+
+export type DocumentProcessingStatus = "pending" | "processing" | "completed" | "failed";
+
+export interface DocumentProcessingStatusResponse {
+    document_name: string;
+    status: DocumentProcessingStatus;
+    error_message: string | null;
+    total_chunks: number;
+}
+
+interface UploadDocumentResponse {
+    message: string;
+    document_name: string;
+    total_chunks: number;
+}
+
+export const getAccessToken = () => window.localStorage.getItem(ACCESS_TOKEN_KEY);
+
+export const setAccessToken = (token: string) => {
+    window.localStorage.setItem(ACCESS_TOKEN_KEY, token);
+};
+
+export const clearAccessToken = () => {
+    window.localStorage.removeItem(ACCESS_TOKEN_KEY);
+};
+
+api.interceptors.request.use((config) => {
+    const token = getAccessToken();
+    if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+});
+
+api.interceptors.response.use(
+    (response) => response,
+    (error: unknown) => {
+        if (axios.isAxiosError(error) && error.response?.status === 401) {
+            clearAccessToken();
+            window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
+        }
+        return Promise.reject(error);
+    },
+);
+
+export const registerUser = async (email: string, password: string) => {
+    const response = await api.post<RegisterResponse>("/api/auth/register", { email, password });
+    return response.data;
+};
+
+export const loginUser = async (email: string, password: string) => {
+    const response = await api.post<LoginResponse>("/api/auth/login", { email, password });
+    return response.data;
+};
+
+export const getCurrentUser = async () => {
+    const response = await api.get<AuthUser>("/api/auth/me");
+    return response.data;
+};
+
+export const requestPasswordReset = async (email: string) => {
+    const response = await api.post<MessageResponse>("/api/auth/forgot-password", { email });
+    return response.data;
+};
+
+export const resetPassword = async (token: string, new_password: string) => {
+    const response = await api.post<MessageResponse>("/api/auth/reset-password", { token, new_password });
+    return response.data;
+};
+
+export const getApiErrorMessage = (error: unknown, fallback: string) => {
+    if (axios.isAxiosError(error)) {
+        const detail: unknown = error.response?.data?.detail;
+        if (typeof detail === "string") {
+            return detail;
+        }
+        if (Array.isArray(detail)) {
+            const firstIssue: unknown = detail[0];
+            if (
+                typeof firstIssue === "object" &&
+                firstIssue !== null &&
+                "msg" in firstIssue &&
+                typeof firstIssue.msg === "string"
+            ) {
+                return firstIssue.msg;
+            }
+        }
+    }
+    return fallback;
+};
+
 //Upload document
-export const uploadDocument = async(file: File) => {
+export const uploadDocument = async(file: File): Promise<UploadDocumentResponse> => {
     const formData = new FormData();
     formData.append("file", file);
 
-    const response = await api.post("/api/documents/upload", formData);
+    const response = await api.post<UploadDocumentResponse>("/api/documents/upload", formData);
+    return response.data;
+};
+
+export const getDocumentProcessingStatus = async (documentName: string) => {
+    const response = await api.get<DocumentProcessingStatusResponse>(
+        `/api/documents/${encodeURIComponent(documentName)}/status`,
+    );
     return response.data;
 };
 

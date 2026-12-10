@@ -8,7 +8,9 @@ from sqlalchemy.pool import StaticPool
 from app.databases.database import Base, get_db
 import app.models  # noqa: F401
 from app.main import app
+from app.models.document import Document
 from app.models.user import User
+from app.services.jwt_service import create_access_token
 from app.services.password_service import hash_password
 from app.services.vector_store import VectorStore
 
@@ -99,6 +101,40 @@ def test_unowned_legacy_chroma_chunks_are_hidden(ephemeral_vector_store):
     assert ephemeral_vector_store.search([1.0, 0.0], top_k=3, owner_id=101) == []
     assert ephemeral_vector_store.list_documents(owner_id=101) == []
     assert ephemeral_vector_store.get_document("legacy.txt", owner_id=101) is None
+
+
+def test_document_processing_status_requires_authentication(client, isolation_database):
+    response = client.get("/api/documents/private.txt/status")
+
+    assert response.status_code == 401
+
+
+def test_document_processing_status_is_isolated_by_user(client, isolation_database):
+    session_factory, user_a, user_b = isolation_database
+    session = session_factory()
+    session.add(Document(
+        user_id=user_a.id,
+        name="private.txt",
+        total_chunks=2,
+        status="processing",
+    ))
+    session.commit()
+
+    headers_a = {
+        "Authorization": f"Bearer {create_access_token(user_a.id)}"
+    }
+    headers_b = {
+        "Authorization": f"Bearer {create_access_token(user_b.id)}"
+    }
+    response_a = client.get("/api/documents/private.txt/status", headers=headers_a)
+    response_b = client.get("/api/documents/private.txt/status", headers=headers_b)
+    session.close()
+
+    assert response_a.status_code == 200
+    assert response_a.json()["status"] == "processing"
+    assert response_a.json()["total_chunks"] == 2
+    assert response_b.status_code == 404
+    assert response_b.json()["detail"] == "Document not found."
 
 
 def test_conversation_cross_user_isolation(client, isolation_database):

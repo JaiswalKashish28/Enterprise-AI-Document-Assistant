@@ -1,10 +1,57 @@
-import { LayoutDashboard, FileText, MessageSquareText, Search, Bell, Upload, Files, BrainCircuit, ArrowUpRight, Clock3, CheckCircle2, Plus } from 'lucide-react';
+import { LayoutDashboard, FileText, MessageSquareText, Search, Bell, Upload, Files, BrainCircuit, ArrowUpRight, Clock3, CheckCircle2, Plus, LogOut } from 'lucide-react';
 import "./App.css"
 import Documents from './components/Documents';
 import AIAssistant from './pages/AIAssistant';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { useAuth } from './auth/authContext';
+import ProtectedRoute from './components/ProtectedRoute';
+import Login from './pages/Login';
+import Register from './pages/Register';
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
 
 function App() {
+  const { status, sessionError, retrySessionRestore, continueSignedOut } = useAuth();
+
+  if (status === "loading") {
+    return <main className="auth-state">Restoring your session...</main>;
+  }
+  if (status === "error") {
+    return (
+      <main className="auth-state">
+        <section className="auth-state-card">
+          <h1>Unable to restore your session</h1>
+          <p>{sessionError}</p>
+          <button className="primary-button auth-submit" onClick={() => void retrySessionRestore()}>Retry</button>
+          <button className="auth-secondary-button" onClick={continueSignedOut}>Continue signed out</button>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <Routes>
+      <Route path="/login" element={<GuestRoute><Login /></GuestRoute>} />
+      <Route path="/register" element={<GuestRoute><Register /></GuestRoute>} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+      <Route element={<ProtectedRoute />}>
+        <Route path="/" element={<Workspace />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
+
+function GuestRoute({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  return user ? <Navigate to="/" replace /> : children;
+}
+
+function Workspace() {
+  const { user, signOut } = useAuth();
   const [activePage, setActivePage] = useState("Dashboard");
 
   return (
@@ -42,9 +89,9 @@ function App() {
             <p>Your intelligent document companion.</p>
           </div>
           <div className='profile'>
-            <div className='avatar'>U</div>
+            <div className='avatar'>{user?.email.charAt(0).toUpperCase() ?? "U"}</div>
             <div>
-              <h4>Workspace User</h4>
+              <h4>{user?.email ?? "Workspace User"}</h4>
               <span>Personal Workspace</span>
             </div>
           </div>
@@ -65,6 +112,9 @@ function App() {
             </div>
             <button className='icon-button'>
               <Bell size={19} />
+            </button>
+            <button className='logout-button' onClick={signOut}>
+              <LogOut size={17} /> Log out
             </button>
           </div>
         </header>
