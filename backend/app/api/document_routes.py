@@ -151,7 +151,7 @@ def upload_document(
         raise HTTPException(status_code=500, detail="Unable to start document processing.") from exc
 
     try:
-        _save_document_status(
+        processing_document = _save_document_status(
             db,
             current_user.id,
             document_name,
@@ -174,7 +174,18 @@ def upload_document(
             file_path = Path(temp_dir) / f"uploaded{extension}"
             _write_upload_to_disk(file, file_path, max_upload_size)
             pages = load_document(str(file_path))
-            chunks = split_document(pages=pages, document_name=document_name)
+            chunks = split_document(
+                pages=pages,
+                document_name=document_name,
+                document_id=processing_document.id,
+                user_id=current_user.id,
+                filename=document_name,
+                created_at=(
+                    processing_document.created_at.isoformat()
+                    if processing_document.created_at is not None
+                    else None
+                ),
+            )
 
             if not chunks:
                 raise HTTPException(status_code=400, detail="No text found in the document.")

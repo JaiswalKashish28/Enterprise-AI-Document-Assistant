@@ -4,6 +4,7 @@ import pytest
 from PIL import Image, ImageDraw
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+from docx import Document
 
 from app.services import document_loader
 from app.services.document_loader import (
@@ -26,6 +27,154 @@ def test_load_supported_document(filename):
 
     assert pages
     assert any(page["text"].strip() for page in pages)
+
+
+def test_docx_extracts_paragraphs_and_multiple_tables_in_order(tmp_path):
+    file_path = tmp_path / "ordered.docx"
+    document = Document()
+    document.add_paragraph("Introduction")
+    first_table = document.add_table(rows=2, cols=2)
+    first_table.cell(0, 0).text = "Name"
+    first_table.cell(0, 1).text = "Role"
+    first_table.cell(1, 0).text = "Avery"
+    first_table.cell(1, 1).text = "Analyst"
+    document.add_paragraph("Additional information")
+    second_table = document.add_table(rows=1, cols=2)
+    second_table.cell(0, 0).text = "Status"
+    second_table.cell(0, 1).text = "Active"
+    document.add_paragraph("Conclusion")
+    document.save(file_path)
+
+    pages = load_document(str(file_path))
+
+    assert pages == [{
+        "page_number": None,
+        "text": (
+            "Introduction\n"
+            "Name | Role\n"
+            "Avery | Analyst\n"
+            "Additional information\n"
+            "Status | Active\n"
+            "Conclusion"
+        ),
+        "citation_references": [
+            "Paragraph 1",
+            "Table 1, row 1",
+            "Table 1, row 2",
+            "Paragraph 2",
+            "Table 2, row 1",
+            "Paragraph 3",
+        ],
+        "table_references": [
+            None,
+            {"table_number": 1, "row_number": 1},
+            {"table_number": 1, "row_number": 2},
+            None,
+            {"table_number": 2, "row_number": 1},
+            None,
+        ],
+    }]
+
+
+def test_docx_preserves_empty_cells_between_values(tmp_path):
+    file_path = tmp_path / "empty-cells.docx"
+    document = Document()
+    table = document.add_table(rows=2, cols=3)
+    table.cell(0, 0).text = "Left"
+    table.cell(0, 2).text = "Right"
+    table.cell(1, 1).text = "Middle"
+    document.save(file_path)
+
+    pages = load_document(str(file_path))
+
+    assert pages[0]["text"] == "Left |  | Right\n | Middle | "
+    assert pages[0]["page_number"] is None
+    assert pages[0]["citation_references"] == ["Table 1, row 1", "Table 1, row 2"]
+    assert pages[0]["table_references"] == [
+        {"table_number": 1, "row_number": 1},
+        {"table_number": 1, "row_number": 2},
+    ]
+
+
+def test_docx_without_tables_keeps_paragraph_extraction(tmp_path):
+    file_path = tmp_path / "paragraphs.docx"
+    document = Document()
+    document.add_paragraph("First paragraph")
+    document.add_paragraph("")
+    document.add_paragraph("Second paragraph")
+    document.save(file_path)
+
+    pages = load_document(str(file_path))
+
+    assert pages == [{
+        "page_number": None,
+        "text": "First paragraph\nSecond paragraph",
+        "citation_references": ["Paragraph 1", "Paragraph 2"],
+        "table_references": [None, None],
+    }]
+
+
+def test_docx_references_paragraphs_to_their_heading_section(tmp_path):
+    file_path = tmp_path / "section.docx"
+    document = Document()
+    document.add_heading("Leave Policy", level=1)
+    document.add_paragraph("Employees receive paid leave.")
+    document.save(file_path)
+
+    pages = load_document(str(file_path))
+
+    assert pages[0]["citation_references"] == [
+        "Section: Leave Policy",
+        "Paragraph 1 (Section: Leave Policy)",
+    ]
+    assert pages[0]["table_references"] == [None, None]
+
+
+@pytest.mark.parametrize(("encoding", "bom"), [
+    ("utf-8", b""),
+    ("utf-8", b"\xef\xbb\xbf"),
+    ("utf-16-le", b"\xff\xfe"),
+    ("utf-16-be", b"\xfe\xff"),
+    ("cp1252", b""),
+])
+def test_txt_supports_common_encodings(tmp_path, encoding, bom):
+    file_path = tmp_path / "encoded.txt"
+    expected_text = "Caf\u00e9 \u2013 document text."
+    file_path.write_bytes(bom + expected_text.encode(encoding))
+
+    pages = load_document(str(file_path))
+
+    assert pages == [{
+        "page_number": None,
+        "text": expected_text,
+        "citation_references": ["Line 1"],
+    }]
+    assert pages[0]["citation_references"] == ["Line 1"]
+
+
+def test_txt_preserves_original_line_numbers_for_blank_lines(tmp_path):
+    file_path = tmp_path / "lines.txt"
+    file_path.write_text("First line.\n\nThird line.", encoding="utf-8")
+
+    pages = load_document(str(file_path))
+
+    assert pages[0]["citation_references"] == ["Line 1", "Line 2", "Line 3"]
+
+
+def test_txt_rejects_empty_file(tmp_path):
+    file_path = tmp_path / "empty.txt"
+    file_path.write_bytes(b"")
+
+    with pytest.raises(DocumentValidationError, match="contains no extractable text"):
+        load_document(str(file_path))
+
+
+def test_txt_reports_undecodable_byte_sequence(tmp_path):
+    file_path = tmp_path / "invalid.txt"
+    file_path.write_bytes(b"valid text \x81 invalid byte")
+
+    with pytest.raises(DocumentValidationError, match="Windows-1252 encoding"):
+        load_document(str(file_path))
 
 
 def _write_image_pdf(file_path: Path, page_count: int) -> None:

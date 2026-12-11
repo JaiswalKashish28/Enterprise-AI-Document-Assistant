@@ -7,6 +7,7 @@ interface AuthContextValue {
     user: AuthUser | null;
     status: AuthStatus;
     sessionError: string;
+    sessionExpired: boolean;
     signIn: (email: string, password: string) => Promise<void>;
     signOut: () => void;
     retrySessionRestore: () => Promise<void>;

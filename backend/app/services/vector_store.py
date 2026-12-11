@@ -1,4 +1,5 @@
 import chromadb
+import json
 from pathlib import Path
 
 
@@ -28,17 +29,46 @@ class VectorStore:
         documents = []
         metadatas = []
 
-        for chunk in chunks:
-            ids.append(f"owner_{owner_id}_{chunk['document_name']}_{chunk['chunk_id']}")
+        for index, chunk in enumerate(chunks, start=1):
+            document_name = chunk.get("document_name") or chunk.get("filename")
+            if not document_name:
+                raise ValueError("Chunks must include a document name or filename.")
+
+            chunk_index = chunk.get("chunk_index")
+            if chunk_index is None:
+                chunk_index = chunk.get("chunk_id")
+            if chunk_index is None:
+                chunk_index = index
+
+            chunk_id = chunk.get("chunk_id")
+            if chunk_id is None:
+                chunk_id = chunk_index
+
+            filename = chunk.get("filename") or document_name
+            ids.append(f"owner_{owner_id}_{document_name}_{chunk_index}")
             documents.append(chunk["text"])
             metadata = {
                 "owner_id": owner_id,
-                "document_name": chunk["document_name"],
-                "chunk_id": chunk["chunk_id"],
+                "user_id": owner_id,
+                "document_name": document_name,
+                "filename": filename,
+                "chunk_id": chunk_id,
+                "chunk_index": chunk_index,
             }
 
+            if chunk.get("document_id") is not None:
+                metadata["document_id"] = chunk["document_id"]
             if chunk.get("page_number") is not None:
                 metadata["page_number"] = chunk["page_number"]
+            if chunk.get("created_at") is not None:
+                metadata["created_at"] = str(chunk["created_at"])
+            if chunk.get("citation_reference") is not None:
+                metadata["citation_reference"] = str(chunk["citation_reference"])
+            if chunk.get("table_references"):
+                metadata["table_references"] = json.dumps(
+                    chunk["table_references"],
+                    separators=(",", ":"),
+                )
 
             metadatas.append(metadata)
 
@@ -85,10 +115,15 @@ class VectorStore:
         if not chunks:
             raise ValueError("No chunks provided.")
 
-        document_names = {chunk["document_name"] for chunk in chunks}
+        document_names = {
+            chunk.get("document_name") or chunk.get("filename")
+            for chunk in chunks
+        }
         if len(document_names) != 1:
             raise ValueError("All chunks must belong to the same document.")
         document_name = next(iter(document_names))
+        if not document_name:
+            raise ValueError("Chunks must include a document name or filename.")
         snapshot = self._get_document_snapshot(document_name, owner_id)
 
         try:
@@ -122,7 +157,7 @@ class VectorStore:
         for i in range(len(results["documents"][0])):
             search_results.append({
                 "text": results["documents"][0][i],
-                "metadata": results["metadatas"][0][i],
+                "metadata": results["metadatas"][0][i] or {},
                 "distance": results["distances"][0][i],
             })
         return search_results
@@ -136,12 +171,23 @@ class VectorStore:
         for metadata in results.get("metadatas", []):
             if not metadata:
                 continue
-            name = metadata.get("document_name")
+            name = metadata.get("document_name") or metadata.get("filename")
             if not name:
                 continue
 
             if name not in documents:
-                documents[name] = {"document_name": name, "total_chunks": 0, "pages": set()}
+                user_id = metadata.get("user_id")
+                if user_id is None:
+                    user_id = metadata.get("owner_id", owner_id)
+                documents[name] = {
+                    "document_name": name,
+                    "filename": metadata.get("filename") or name,
+                    "document_id": metadata.get("document_id"),
+                    "user_id": user_id,
+                    "created_at": metadata.get("created_at"),
+                    "total_chunks": 0,
+                    "pages": set(),
+                }
             documents[name]["total_chunks"] += 1
             page = metadata.get("page_number")
             if page is not None:
@@ -166,13 +212,31 @@ class VectorStore:
 
         chunks = []
         for chunk_id, text, metadata in zip(results["ids"], results["documents"], results["metadatas"]):
+            metadata = metadata or {}
+            filename = metadata.get("filename") or metadata.get("document_name") or document_name
+            user_id = metadata.get("user_id")
+            if user_id is None:
+                user_id = metadata.get("owner_id", owner_id)
+            chunk_index = metadata.get("chunk_index")
+            if chunk_index is None:
+                chunk_index = metadata.get("chunk_id")
             chunks.append({
                 "chunk_id": chunk_id,
+                "document_id": metadata.get("document_id"),
+                "user_id": user_id,
+                "filename": filename,
+                "chunk_index": chunk_index,
                 "page_number": metadata.get("page_number"),
+                "citation_reference": metadata.get("citation_reference"),
                 "text": text,
+                "metadata": metadata,
             })
         return {
             "document_name": document_name,
+            "filename": chunks[0]["filename"],
+            "document_id": chunks[0]["document_id"],
+            "user_id": chunks[0]["user_id"],
+            "created_at": chunks[0]["metadata"].get("created_at"),
             "total_chunks": len(chunks),
             "chunks": chunks,
         }

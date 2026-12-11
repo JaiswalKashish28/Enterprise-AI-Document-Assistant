@@ -8,6 +8,8 @@ from zipfile import ZipFile
 import pypdfium2 as pdfium
 from pypdf import PdfReader
 from docx import Document
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from app.services.azure_openai_service import AzureOpenAIService
 
@@ -93,7 +95,7 @@ def extract_pdf(file_path: str) -> list:
 
 
 def extract_docx(file_path: str) -> list:
-    """Extract paragraphs from a Word document."""
+    """Extract paragraphs and table rows from a Word document."""
     with open(file_path, "rb") as source:
         signature = source.read(4)
     if not signature.startswith(b"PK"):
@@ -112,41 +114,90 @@ def extract_docx(file_path: str) -> list:
     except Exception as exc:
         raise DocumentValidationError("Malformed or unreadable DOCX file.") from exc
 
-    text = "\n".join(paragraph.text for paragraph in document.paragraphs if paragraph.text.strip())
+    blocks = []
+    table_references = []
+    current_section = None
+    paragraph_number = 0
+    table_number = 0
+    for block in document.iter_inner_content():
+        if isinstance(block, Paragraph):
+            paragraph_text = " ".join(block.text.split())
+            if paragraph_text:
+                if block.style and block.style.name.startswith("Heading"):
+                    current_section = paragraph_text
+                    reference = f"Section: {current_section}"
+                else:
+                    paragraph_number += 1
+                    reference = f"Paragraph {paragraph_number}"
+                    if current_section:
+                        reference += f" (Section: {current_section})"
+                blocks.append((paragraph_text, reference, None))
+        elif isinstance(block, Table):
+            table_number += 1
+            for row_number, row in enumerate(block.rows, start=1):
+                cells = [
+                    " ".join(line.strip() for line in cell.text.splitlines() if line.strip())
+                    for cell in row.cells
+                ]
+                if any(cells):
+                    reference = f"Table {table_number}, row {row_number}"
+                    if current_section:
+                        reference += f" (Section: {current_section})"
+                    blocks.append((
+                        " | ".join(cells),
+                        reference,
+                        {"table_number": table_number, "row_number": row_number},
+                    ))
+
+    text = "\n".join(text for text, _, _ in blocks)
     return [{
         "page_number": None,
         "text": text,
+        "citation_references": [reference for _, reference, _ in blocks],
+        "table_references": [table_reference for _, _, table_reference in blocks],
     }]
 
 
-def _validate_txt(file_path: str) -> None:
-    decoder = codecs.getincrementaldecoder("utf-8-sig")("strict")
+def _decode_txt(content: bytes) -> str:
+    if content.startswith(codecs.BOM_UTF8):
+        encodings = ("utf-8-sig",)
+    elif content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encodings = ("utf-16",)
+    else:
+        encodings = ("utf-8", "cp1252")
+
+    text = None
+    for encoding in encodings:
+        try:
+            text = content.decode(encoding, errors="strict")
+            break
+        except UnicodeDecodeError as exc:
+            last_error = exc
+    if text is None:
+        raise DocumentValidationError(
+            "TXT files must use UTF-8, UTF-16, or Windows-1252 encoding."
+        ) from last_error
+
     allowed_controls = {"\t", "\n", "\r", "\f"}
-    try:
-        with open(file_path, "rb") as source:
-            while True:
-                block = source.read(64 * 1024)
-                if not block:
-                    break
-                text = decoder.decode(block)
-                if any(
-                    unicodedata.category(character) == "Cc" and character not in allowed_controls
-                    for character in text
-                ):
-                    raise UnsupportedDocumentTypeError("File content is not plain text.")
-            decoder.decode(b"", final=True)
-    except UnicodeDecodeError as exc:
-        raise DocumentValidationError("TXT files must contain valid UTF-8 text.") from exc
+    if any(
+        unicodedata.category(character) == "Cc" and character not in allowed_controls
+        for character in text
+    ):
+        raise UnsupportedDocumentTypeError("File content is not plain text.")
+    return text
 
 
 def extract_txt(file_path: str) -> list:
-    """Extract UTF-8 text from a TXT file."""
-    _validate_txt(file_path)
-    with open(file_path, "r", encoding="utf-8-sig") as file:
-        text = file.read()
+    """Extract supported plain-text encodings from a TXT file."""
+    with open(file_path, "rb") as file:
+        text = _decode_txt(file.read())
     return [{
         "page_number": None,
-        "text": text.strip(),
+        "text": text,
+        "citation_references": [
+            f"Line {line_number}"
+            for line_number, _ in enumerate(text.splitlines(), start=1)
+        ],
     }]
 
 

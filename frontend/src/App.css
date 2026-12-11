@@ -1045,6 +1045,7 @@
 }
 
 .auth-feedback {
+  display: block;
   margin-bottom: 16px;
   padding: 11px 12px;
   border-radius: 8px;

@@ -3,11 +3,12 @@ import type { FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/authContext";
 import AuthLayout from "../components/AuthLayout";
-import { getApiErrorMessage } from "../services/api";
+import { getLoginErrorMessage } from "../services/api";
 
 interface LoginLocationState {
     from?: string;
     message?: string;
+    sessionExpired?: boolean;
 }
 
 export default function Login() {
@@ -18,17 +19,19 @@ export default function Login() {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [error, setError] = useState("");
+    const [sessionExpired, setSessionExpired] = useState(Boolean(locationState?.sessionExpired));
     const [submitting, setSubmitting] = useState(false);
 
     const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         setError("");
+        setSessionExpired(false);
         setSubmitting(true);
         try {
             await signIn(email.trim(), password);
             navigate(locationState?.from || "/", { replace: true });
         } catch (loginError) {
-            setError(getApiErrorMessage(loginError, "Unable to sign in. Please try again."));
+            setError(getLoginErrorMessage(loginError));
         } finally {
             setSubmitting(false);
         }
@@ -37,7 +40,11 @@ export default function Login() {
     return (
         <AuthLayout title="Welcome back" description="Sign in to continue to your workspace.">
             {locationState?.message && <p className="auth-feedback auth-success" role="status">{locationState.message}</p>}
-            {error && <p className="auth-feedback auth-error" role="alert">{error}</p>}
+            {(error || sessionExpired) && (
+                <p className="auth-feedback auth-error" role="alert">
+                    {error || "Your session expired. Please sign in again."}
+                </p>
+            )}
             <form className="auth-form" onSubmit={handleSubmit}>
                 <label className="auth-field" htmlFor="login-email">
                     Email address

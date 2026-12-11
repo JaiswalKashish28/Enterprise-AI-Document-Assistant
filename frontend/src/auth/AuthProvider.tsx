@@ -16,7 +16,7 @@ import type { AuthStatus } from "./authContext";
 
 type SessionRestoreResult =
     | { type: "authenticated"; user: AuthUser }
-    | { type: "unauthenticated" }
+    | { type: "unauthenticated"; sessionExpired?: boolean }
     | { type: "error"; message: string };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -25,6 +25,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         getAccessToken() ? "loading" : "unauthenticated",
     );
     const [sessionError, setSessionError] = useState("");
+    const [sessionExpired, setSessionExpired] = useState(false);
 
     const verifyStoredSession = useCallback(async (): Promise<SessionRestoreResult> => {
         if (!getAccessToken()) {
@@ -36,7 +37,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } catch (error) {
             if (axios.isAxiosError(error) && error.response?.status === 401) {
                 clearAccessToken();
-                return { type: "unauthenticated" };
+                return { type: "unauthenticated", sessionExpired: true };
             }
             return {
                 type: "error",
@@ -49,10 +50,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (result.type === "authenticated") {
             setUser(result.user);
             setSessionError("");
+            setSessionExpired(false);
             setStatus("authenticated");
         } else if (result.type === "unauthenticated") {
             setUser(null);
             setSessionError("");
+            setSessionExpired(Boolean(result.sessionExpired));
             setStatus("unauthenticated");
         } else {
             setSessionError(result.message);
@@ -85,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const handleExpiredSession = () => {
             setUser(null);
             setSessionError("");
+            setSessionExpired(true);
             setStatus("unauthenticated");
         };
         window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, handleExpiredSession);
@@ -92,8 +96,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }, []);
 
     const signIn = useCallback(async (email: string, password: string) => {
-        setStatus("loading");
         setSessionError("");
+        setSessionExpired(false);
         try {
             const response = await loginUser(email, password);
             if (!response.access_token || response.token_type.toLowerCase() !== "bearer") {
@@ -101,10 +105,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }
             setAccessToken(response.access_token);
             setUser(await getCurrentUser());
+            setSessionExpired(false);
             setStatus("authenticated");
         } catch (error) {
             clearAccessToken();
             setUser(null);
+            setSessionExpired(false);
             setStatus("unauthenticated");
             throw error;
         }
@@ -114,6 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearAccessToken();
         setUser(null);
         setSessionError("");
+        setSessionExpired(false);
         setStatus("unauthenticated");
     }, []);
 
@@ -122,12 +129,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             user,
             status,
             sessionError,
+            sessionExpired,
             signIn,
             signOut,
             retrySessionRestore,
             continueSignedOut: signOut,
         }),
-        [user, status, sessionError, signIn, signOut, retrySessionRestore],
+        [user, status, sessionError, sessionExpired, signIn, signOut, retrySessionRestore],
     );
 
     return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

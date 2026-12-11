@@ -68,8 +68,11 @@ api.interceptors.response.use(
     (response) => response,
     (error: unknown) => {
         if (axios.isAxiosError(error) && error.response?.status === 401) {
-            clearAccessToken();
-            window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
+            const isLoginRequest = error.config?.url?.includes("/api/auth/login");
+            if (!isLoginRequest && getAccessToken()) {
+                clearAccessToken();
+                window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
+            }
         }
         return Promise.reject(error);
     },
@@ -119,6 +122,22 @@ export const getApiErrorMessage = (error: unknown, fallback: string) => {
         }
     }
     return fallback;
+};
+
+export const getLoginErrorMessage = (error: unknown) => {
+    if (axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (status === 400 || status === 401) {
+            return "Email or password is incorrect.";
+        }
+        if (status !== undefined && status >= 500) {
+            return "Sign-in is temporarily unavailable. Please try again shortly.";
+        }
+        if (!error.response) {
+            return "Unable to connect. Check your internet connection and try again.";
+        }
+    }
+    return "Unable to sign in. Please try again.";
 };
 
 //Upload document

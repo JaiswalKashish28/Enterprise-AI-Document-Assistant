@@ -1,0 +1,56 @@
+{
+  "name": "DocuMind leave-policy smoke evaluation",
+  "questions": [
+    {
+      "id": "annual-leave-entitlement",
+      "question": "How many days of paid leave are employees entitled to annually?",
+      "expected_answer": "Employees are entitled to 18 days of paid leave annually.",
+      "expected_answer_facts": [
+        ["18 days", "eighteen days"],
+        ["paid leave"]
+      ],
+      "expected_source_documents": ["company_policy.pdf"],
+      "answerable": true
+    },
+    {
+      "id": "leave-request-notice",
+      "question": "How far in advance must employees submit leave requests?",
+      "expected_answer": "Employees must submit leave requests at least 3 working days in advance.",
+      "expected_answer_facts": [
+        ["3 working days", "three working days"],
+        ["advance"]
+      ],
+      "expected_source_documents": ["company_policy.pdf"],
+      "answerable": true
+    },
+    {
+      "id": "emergency-leave-approval",
+      "question": "Who must approve an emergency leave request?",
+      "expected_answer": "Emergency leave can be requested with manager approval.",
+      "expected_answer_facts": [
+        ["manager approval", "manager must approve", "approved by a manager"]
+      ],
+      "expected_source_documents": ["company_policy.pdf"],
+      "answerable": true
+    },
+    {
+      "id": "unused-leave-policy",
+      "question": "What happens to unused leave?",
+      "expected_answer": "Unused leave is subject to company policy.",
+      "expected_answer_facts": [
+        ["unused leave"],
+        ["subject to company policy", "company policy"]
+      ],
+      "expected_source_documents": ["company_policy.pdf"],
+      "answerable": true
+    },
+    {
+      "id": "remote-work-allowance",
+      "question": "How many remote-work days per week are employees allowed?",
+      "expected_answer": "The uploaded documents do not specify a remote-work allowance.",
+      "expected_answer_facts": [],
+      "expected_source_documents": [],
+      "answerable": false
+    }
+  ]
+}

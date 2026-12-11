@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from threading import Event
@@ -45,6 +46,10 @@ class FakeDatabase:
             raise RuntimeError("simulated database commit failure")
         self.commits += 1
         if self.document is not None:
+            if self.document.id is None:
+                self.document.id = 1
+            if self.document.created_at is None:
+                self.document.created_at = datetime.now(timezone.utc)
             self.status_history.append(self.document.status)
 
     def rollback(self):
@@ -118,6 +123,12 @@ def test_upload_accepts_valid_supported_documents(upload_api, filename, media_ty
     assert response.json()["document_name"] == filename
     assert response.json()["total_chunks"] > 0
     assert vector_store.calls[0][2] == 731
+    stored_chunks = vector_store.calls[0][0]
+    assert all(chunk["document_id"] == database.document.id for chunk in stored_chunks)
+    assert all(chunk["user_id"] == 731 for chunk in stored_chunks)
+    assert all(chunk["filename"] == filename for chunk in stored_chunks)
+    assert all(chunk["chunk_index"] == chunk["chunk_id"] for chunk in stored_chunks)
+    assert all(chunk["created_at"] == database.document.created_at.isoformat() for chunk in stored_chunks)
     assert database.commits == 3
     assert database.document.status == "completed"
     assert database.status_history == ["pending", "processing", "completed"]

@@ -5,7 +5,10 @@ import { useAuth } from "../auth/authContext";
 
 interface Source {
     document_name: string;
-    page_number: number | string;
+    filename?: string;
+    page_number?: number | string | null;
+    citation_reference?: string | null;
+    table_references?: { table_number: number; row_number: number }[];
     text: string;
 }
 interface Message {
@@ -211,12 +214,31 @@ export default function AIAssistant() {
                                     {message.sources && message.sources.length > 0 && (
                                         <div className="sources">
                                             <h4> <FileText size={16} />Sources</h4>
-                                            {message.sources.map((source, i) => (
-                                                <div className="source-item" key={i}>
-                                                    <strong>{source.document_name}</strong>
-                                                    <span>Page {source.page_number}</span>
-                                                </div>
-                                            ))}
+                                            {message.sources.map((source, i) => {
+                                                const tableReferences = (source.table_references || [])
+                                                    .filter((reference) =>
+                                                        Number.isInteger(reference.table_number) &&
+                                                        Number.isInteger(reference.row_number),
+                                                    )
+                                                    .map((reference) =>
+                                                        `table ${reference.table_number}, row ${reference.row_number}`,
+                                                    );
+                                                const tableCitation = tableReferences.length
+                                                    ? `${source.filename || source.document_name} - ${tableReferences.join("; ")}`
+                                                    : null;
+                                                return (
+                                                    <div className="source-item" key={i}>
+                                                        <strong>{tableCitation || source.document_name}</strong>
+                                                        {!tableCitation &&
+                                                        typeof source.page_number === "number" &&
+                                                        Number.isFinite(source.page_number) ? (
+                                                            <span>Page {source.page_number}</span>
+                                                        ) : !tableCitation && source.citation_reference ? (
+                                                            <span>{source.citation_reference}</span>
+                                                        ) : null}
+                                                    </div>
+                                                );
+                                            })}
                                         </div>
                                     )}
                                 </div>
