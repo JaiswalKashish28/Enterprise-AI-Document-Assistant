@@ -37,6 +37,7 @@ Thumbs.db
 
 #Local vector Database
 backend/chroma_db/
+backend/storage/documents/
 
 #Sample documents - keep private for now
 backend/sample_documents/

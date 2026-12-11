@@ -40,6 +40,39 @@ export interface DocumentProcessingStatusResponse {
     total_chunks: number;
 }
 
+export interface DashboardDocument {
+    document_name: string;
+    status: DocumentProcessingStatus;
+    created_at: string | null;
+    total_chunks: number;
+}
+
+export interface DashboardActivity {
+    document_name: string;
+    status: DocumentProcessingStatus;
+    created_at: string | null;
+}
+
+export interface DashboardResponse {
+    total_documents: number;
+    processed_documents: number;
+    knowledge_chunks: number;
+    recent_activity_count: number;
+    recent_activity: DashboardActivity[];
+    recent_documents: DashboardDocument[];
+}
+
+export interface ListedDocument {
+    document_name: string;
+    total_chunks: number;
+    pages?: number[];
+}
+
+interface ListedDocumentsResponse {
+    total_documents: number;
+    documents: ListedDocument[];
+}
+
 interface UploadDocumentResponse {
     message: string;
     document_name: string;
@@ -164,7 +197,12 @@ export const getDocumentDetails = async (documentName: string) => {
 
 //Get all uploaded documents
 export const listDocuments = async () => {
-    const response = await api.get("/api/documents/");
+    const response = await api.get<ListedDocumentsResponse>("/api/documents/");
+    return response.data;
+};
+
+export const getDashboardData = async () => {
+    const response = await api.get<DashboardResponse>("/api/documents/dashboard");
     return response.data;
 };
 
@@ -175,6 +213,22 @@ export const deleteDocument = async (
     const response = await api.delete(`/api/documents/${encodeURIComponent(documentName)}`);
     return response.data;
 }
+
+export const viewDocument = async (documentName: string) => {
+    const response = await api.get<Blob>(
+        `/api/documents/${encodeURIComponent(documentName)}/view`,
+        { responseType: "blob" },
+    );
+    return response.data;
+};
+
+export const downloadDocument = async (documentName: string) => {
+    const response = await api.get<Blob>(
+        `/api/documents/${encodeURIComponent(documentName)}/download`,
+        { responseType: "blob" },
+    );
+    return response.data;
+};
 
 export const askQuestion = async (question: string) => {
     const response = await api.post("/api/chat/ask", {

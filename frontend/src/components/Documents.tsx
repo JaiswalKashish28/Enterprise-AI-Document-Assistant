@@ -2,10 +2,12 @@ import axios from "axios";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
     deleteDocument,
+    downloadDocument,
     getApiErrorMessage,
     getDocumentProcessingStatus,
     listDocuments,
     uploadDocument,
+    viewDocument,
     type DocumentProcessingStatusResponse,
 } from "../services/api";
 import { pollDocumentProcessingStatus } from "../services/documentStatus";
@@ -16,7 +18,17 @@ interface Document {
     pages?: number[];
 }
 
-function Documents() {
+interface DocumentsProps {
+    searchQuery?: string;
+    autoOpenUpload?: boolean;
+    onUploadPickerOpened?: () => void;
+}
+
+function Documents({
+    searchQuery = "",
+    autoOpenUpload = false,
+    onUploadPickerOpened,
+}: DocumentsProps) {
     const [documents, setDocuments] = useState<Document[]>([]);
     const [loading, setLoading] = useState(true);
     const [uploading, setUploading] = useState(false);
@@ -24,6 +36,14 @@ function Documents() {
     const [message, setMessage] = useState("");
     const [uploadStatus, setUploadStatus] = useState<DocumentProcessingStatusResponse | null>(null);
     const pollingController = useRef<AbortController | null>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        if (autoOpenUpload) {
+            fileInputRef.current?.click();
+            onUploadPickerOpened?.();
+        }
+    }, [autoOpenUpload, onUploadPickerOpened]);
 
     const fetchDocuments = useCallback(async () => {
         try {
@@ -165,16 +185,69 @@ function Documents() {
         }
     };
 
+    const handleView = async (documentName: string) => {
+        const previewWindow = window.open("about:blank", "_blank");
+        if (!previewWindow) {
+            setError("Allow pop-ups to view this document.");
+            return;
+        }
+
+        try {
+            setError("");
+            const file = await viewDocument(documentName);
+            const objectUrl = URL.createObjectURL(file);
+            previewWindow.addEventListener("load", () => {
+                previewWindow.addEventListener(
+                    "pagehide",
+                    () => URL.revokeObjectURL(objectUrl),
+                    { once: true },
+                );
+            }, { once: true });
+            previewWindow.location.href = objectUrl;
+        } catch {
+            previewWindow.close();
+            setError("Unable to view document.");
+        }
+    };
+
+    const handleDownload = async (documentName: string) => {
+        try {
+            setError("");
+            const file = await downloadDocument(documentName);
+            const objectUrl = URL.createObjectURL(file);
+            const link = window.document.createElement("a");
+            link.href = objectUrl;
+            link.download = documentName;
+            window.document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+        } catch {
+            setError("Unable to download document.");
+        }
+    };
+
+    const filteredDocuments = documents.filter((document) =>
+        document.document_name.toLocaleLowerCase().includes(searchQuery.trim().toLocaleLowerCase()),
+    );
+
     return (
         <div className="documents-page">
             <div className="documents-header">
                 <div>
                     <h1>My Documents</h1>
-                    <p>Upload and manage your Knowledge base.</p>
+                    <p>Upload and manage your knowledge base.</p>
                 </div>
                 <label className="upload-button">
                     {uploading ? "Processing...": "+ Upload Document"}
-                    <input type="file" accept=".pdf,.docx,.txt" hidden disabled={uploading} onChange={handleUpload} />
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".pdf,.docx,.txt"
+                        hidden
+                        disabled={uploading}
+                        onChange={handleUpload}
+                    />
                 </label>
             </div>
 
@@ -199,17 +272,39 @@ function Documents() {
                     <h3>No documents uploaded yet</h3>
                     <p>Upload your first document to get started.</p>
                 </div> 
+            ): filteredDocuments.length === 0 ? (
+                <div className="empty-documents">
+                    <h3>No documents match your search</h3>
+                    <p>Try a different filename.</p>
+                </div>
             ): (
                 <div className="document-list">
-                    {documents.map((doc) => (
+                    {filteredDocuments.map((doc) => (
                         <div className="document-card" key={doc.document_name}>
                             <div>
                                 <h3>{doc.document_name}</h3>
                                 <p>{doc.total_chunks} knowledge chunks</p>
                             </div>
-                            <button onClick={() => handleDelete(doc.document_name)}>
-                                Delete
-                            </button>
+                            <div className="document-actions">
+                                <button
+                                    className="document-action"
+                                    onClick={() => void handleView(doc.document_name)}
+                                >
+                                    View
+                                </button>
+                                <button
+                                    className="document-action"
+                                    onClick={() => void handleDownload(doc.document_name)}
+                                >
+                                    Download
+                                </button>
+                                <button
+                                    className="document-action delete"
+                                    onClick={() => handleDelete(doc.document_name)}
+                                >
+                                    Delete
+                                </button>
+                            </div>
                         </div>
                     ))}
                 </div>

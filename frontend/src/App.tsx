@@ -1,6 +1,7 @@
-import { LayoutDashboard, FileText, MessageSquareText, Search, Bell, Upload, Files, BrainCircuit, ArrowUpRight, Clock3, CheckCircle2, Plus, LogOut } from 'lucide-react';
+import { LayoutDashboard, MessageSquareText, Search, Files, BrainCircuit, LogOut } from 'lucide-react';
 import "./App.css"
 import Documents from './components/Documents';
+import Dashboard from './components/Dashboard';
 import AIAssistant from './pages/AIAssistant';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
@@ -53,6 +54,13 @@ function GuestRoute({ children }: { children: ReactNode }) {
 function Workspace() {
   const { user, signOut } = useAuth();
   const [activePage, setActivePage] = useState("Dashboard");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [autoOpenUpload, setAutoOpenUpload] = useState(false);
+
+  const openNewDocument = () => {
+    setAutoOpenUpload(true);
+    setActivePage("Documents");
+  };
 
   return (
     <div className="app-container">
@@ -106,13 +114,23 @@ function Workspace() {
             <p className='breadcrumb'>Workspace / {activePage}</p>
           </div>
           <div className='topbar-actions'>
-            <div className='search-box'>
+            <form
+              className='search-box'
+              role="search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setActivePage("Documents");
+              }}
+            >
               <Search size={17} />
-              <input placeholder='Search documents...'/>
-            </div>
-            <button className='icon-button'>
-              <Bell size={19} />
-            </button>
+              <input
+                type="search"
+                aria-label="Search documents"
+                placeholder='Search documents...'
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+            </form>
             <button className='logout-button' onClick={signOut}>
               <LogOut size={17} /> Log out
             </button>
@@ -121,79 +139,16 @@ function Workspace() {
 
         {/* Dashboard */}
         {activePage === "Dashboard" ? (
-          <section className='dashboard-content'>
-            <div className='welcome-section'>
-              <div>
-                <p className='eyebrow'>DOCUMENT INTELLIGENCE PLATFORM</p>
-                <h1>Welcome to your Workspace.</h1>
-                <p className='welcome-text'>Manage your documents and get intelligent answers using AI-powered search.</p>
-              </div>
-              <button className='primary-button'>
-                <Plus size={18} />
-                  New Document
-              </button>
-            </div>
-
-            {/* Statistics*/}
-            <div className='stats-grid'>
-              <div className='stat-card'>
-                <div className='stat-top'>
-                  <span>Total Documents</span>
-                  <Files size={21} />
-                </div>
-                <h2>0</h2>
-                <p>Documents in your Workspace</p>
-              </div>
-              <div className='stat-card'>
-                <div className='stat-top'>
-                  <span>Processed Documents</span>
-                  <CheckCircle2 size={21} />
-                </div>
-                <h2>0</h2>
-                <p>Successfully processed</p>
-              </div>
-              <div className='stat-card'>
-                <div className='stat-top'>
-                  <span>Knowledge Chunks</span>
-                  <BrainCircuit size={21} />
-                </div>
-                <h2>0</h2>
-                <p>Available for AI retrieval</p>
-              </div>
-              <div className='stat-card'>
-                <div className='stat-top'>
-                  <span>Recent Activity</span>
-                  <Clock3 size={21} />
-                </div>
-                <h2>--</h2>
-                <p>Latest document activity</p>
-              </div>
-            </div>
-
-            {/* Document Section*/}
-            <div className='section-header'>
-              <div>
-                <h2>Recent Documents</h2>
-                <p>Access your recently uploaded documents.</p>
-              </div>
-              <button className='text-button'>
-                View all <ArrowUpRight size={16} />
-              </button>
-            </div>
-            <div className='empty-state'>
-              <div className='empty-icon'>
-                <FileText size={32} />
-              </div>
-              <h3>No documents uploaded yet</h3>
-              <p>Upload your first document to start exploring AI-powered document intelligence.</p>
-              <button className='primary-button'>
-                <Upload size={18} />
-                Upload Document
-              </button>
-            </div>
-          </section>
+          <Dashboard
+            onNewDocument={openNewDocument}
+            onViewAllDocuments={() => setActivePage("Documents")}
+          />
         ): activePage === "Documents" ? (
-          <Documents />  
+          <Documents
+            searchQuery={searchQuery}
+            autoOpenUpload={autoOpenUpload}
+            onUploadPickerOpened={() => setAutoOpenUpload(false)}
+          />
         ): activePage === "AI Assistant" ? (
           <AIAssistant />
         ): (
