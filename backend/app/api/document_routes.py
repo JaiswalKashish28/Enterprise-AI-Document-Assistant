@@ -1,8 +1,11 @@
 import logging
-import tempfile
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
-from pathlib import Path
+from fastapi.responses import FileResponse, PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -29,6 +32,79 @@ router = APIRouter(
 embedding_service = EmbeddingService()
 vector_store = VectorStore()
 logger = logging.getLogger(__name__)
+_ALLOWED_DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt"}
+_DOCUMENT_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".txt": "text/plain",
+}
+
+
+def _safe_document_name(filename: str | None) -> str:
+    if not filename:
+        raise HTTPException(status_code=400, detail="Filename is required.")
+    document_name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    if (
+        document_name in {"", ".", ".."}
+        or len(document_name) > 255
+        or any(ord(character) < 32 or ord(character) == 127 for character in document_name)
+    ):
+        raise HTTPException(status_code=400, detail="Filename is invalid.")
+    return document_name
+
+
+def _storage_root() -> Path:
+    storage_root = Path(settings.document_storage_dir).expanduser()
+    if not storage_root.is_absolute():
+        storage_root = Path(__file__).resolve().parents[2] / storage_root
+    return storage_root.resolve()
+
+
+def _user_storage_directory(user_id: int, create: bool = False) -> Path:
+    storage_root = _storage_root()
+    user_directory = (storage_root / str(user_id)).resolve()
+    if not user_directory.is_relative_to(storage_root):
+        raise RuntimeError("Document storage path is outside the configured directory.")
+    if create:
+        user_directory.mkdir(parents=True, exist_ok=True)
+        user_directory = user_directory.resolve()
+        if not user_directory.is_relative_to(storage_root):
+            raise RuntimeError("Document storage path is outside the configured directory.")
+    return user_directory
+
+
+def _stored_file_path(
+    file_path: str | None,
+    document_name: str,
+    user_id: int,
+    require_exists: bool = True,
+) -> Path | None:
+    if not file_path:
+        return None
+
+    user_directory = _user_storage_directory(user_id)
+    resolved_path = Path(file_path).resolve()
+    extension = Path(document_name).suffix.lower()
+    if (
+        resolved_path.parent != user_directory
+        or extension not in _ALLOWED_DOCUMENT_EXTENSIONS
+        or resolved_path.suffix.lower() != extension
+    ):
+        raise HTTPException(status_code=404, detail="Original document not found.")
+    if require_exists and not resolved_path.is_file():
+        raise HTTPException(status_code=404, detail="Original document not found.")
+    return resolved_path
+
+
+def _remove_stored_file(file_path: str | None, document_name: str, user_id: int) -> None:
+    path = _stored_file_path(
+        file_path,
+        document_name,
+        user_id,
+        require_exists=False,
+    )
+    if path is not None and path.exists():
+        path.unlink()
 
 
 def _write_upload_to_disk(file: UploadFile, destination: Path, max_bytes: int) -> None:
@@ -135,10 +211,11 @@ def upload_document(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="Filename is required.")
-
-    document_name = file.filename
+    document_name = _safe_document_name(file.filename)
+    staging_path = None
+    stored_file_path = None
+    replacement_committed = False
+    previous_file_path = None
     try:
         _save_document_status(
             db,
@@ -158,9 +235,8 @@ def upload_document(
             DocumentStatus.PROCESSING.value,
         )
 
-        allowed_extensions = {".pdf", ".docx", ".txt"}
         extension = Path(document_name).suffix.lower()
-        if extension not in allowed_extensions:
+        if extension not in _ALLOWED_DOCUMENT_EXTENSIONS:
             raise HTTPException(status_code=415, detail="Only PDF, DOCX and TXT are supported.")
 
         max_upload_size = settings.document_max_upload_size_bytes
@@ -170,89 +246,101 @@ def upload_document(
                 detail=f"File exceeds the maximum upload size of {max_upload_size} bytes.",
             )
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            file_path = Path(temp_dir) / f"uploaded{extension}"
-            _write_upload_to_disk(file, file_path, max_upload_size)
-            pages = load_document(str(file_path))
-            chunks = split_document(
-                pages=pages,
-                document_name=document_name,
-                document_id=processing_document.id,
-                user_id=current_user.id,
-                filename=document_name,
-                created_at=(
-                    processing_document.created_at.isoformat()
-                    if processing_document.created_at is not None
-                    else None
-                ),
-            )
+        user_directory = _user_storage_directory(current_user.id, create=True)
+        staging_path = user_directory / f".{uuid.uuid4().hex}.staging{extension}"
+        stored_file_path = user_directory / f"{uuid.uuid4().hex}{extension}"
+        _write_upload_to_disk(file, staging_path, max_upload_size)
+        pages = load_document(str(staging_path))
+        chunks = split_document(
+            pages=pages,
+            document_name=document_name,
+            document_id=processing_document.id,
+            user_id=current_user.id,
+            filename=document_name,
+            created_at=(
+                processing_document.created_at.isoformat()
+                if processing_document.created_at is not None
+                else None
+            ),
+        )
 
-            if not chunks:
-                raise HTTPException(status_code=400, detail="No text found in the document.")
+        if not chunks:
+            raise HTTPException(status_code=400, detail="No text found in the document.")
 
-            embeddings = embedding_service.generate_embeddings([chunk["text"] for chunk in chunks])
-            stored_count = len(chunks)
-            vector_snapshot = None
-            vector_updated = False
+        embeddings = embedding_service.generate_embeddings([chunk["text"] for chunk in chunks])
+        stored_count = len(chunks)
+        vector_snapshot = None
+        vector_updated = False
 
-            try:
-                document = db.scalar(select(Document).where(
-                    Document.user_id == current_user.id,
-                    Document.name == document_name,
-                ))
-                if document is None:
-                    document = Document(
-                        user_id=current_user.id,
-                        name=document_name,
-                        total_chunks=stored_count,
-                        status=DocumentStatus.COMPLETED.value,
-                        error_message=None,
-                    )
-                    db.add(document)
-                else:
-                    document.total_chunks = stored_count
-                    document.status = DocumentStatus.COMPLETED.value
-                    document.error_message = None
-
-                db.flush()
-                vector_snapshot = vector_store.replace_document(
-                    chunks,
-                    embeddings,
-                    owner_id=current_user.id,
+        try:
+            document = db.scalar(select(Document).where(
+                Document.user_id == current_user.id,
+                Document.name == document_name,
+            ))
+            if document is None:
+                document = Document(
+                    user_id=current_user.id,
+                    name=document_name,
+                    total_chunks=stored_count,
+                    status=DocumentStatus.COMPLETED.value,
+                    error_message=None,
                 )
-                vector_updated = True
-                db.commit()
-            except Exception as replacement_error:
-                rollback_errors = []
+                db.add(document)
+            else:
+                previous_file_path = document.file_path
+                document.total_chunks = stored_count
+                document.status = DocumentStatus.COMPLETED.value
+                document.error_message = None
+
+            os.replace(staging_path, stored_file_path)
+            staging_path = None
+            document.file_path = str(stored_file_path.resolve())
+            db.flush()
+            vector_snapshot = vector_store.replace_document(
+                chunks,
+                embeddings,
+                owner_id=current_user.id,
+            )
+            vector_updated = True
+            db.commit()
+            replacement_committed = True
+        except Exception as replacement_error:
+            rollback_errors = []
+            try:
+                db.rollback()
+            except Exception as rollback_error:
+                rollback_errors.append(rollback_error)
+
+            if vector_updated:
                 try:
-                    db.rollback()
+                    vector_store.restore_document(
+                        document_name,
+                        current_user.id,
+                        vector_snapshot,
+                    )
                 except Exception as rollback_error:
                     rollback_errors.append(rollback_error)
 
-                if vector_updated:
-                    try:
-                        vector_store.restore_document(
-                            document_name,
-                            current_user.id,
-                            vector_snapshot,
-                        )
-                    except Exception as rollback_error:
-                        rollback_errors.append(rollback_error)
-
-                if rollback_errors:
-                    raise HTTPException(
-                        status_code=500,
-                        detail=(
-                            "Document replacement failed and rollback was incomplete; "
-                            "database and vector consistency may be uncertain."
-                        ),
-                    ) from rollback_errors[0]
-                if isinstance(replacement_error, DocumentReplacementError):
-                    raise HTTPException(status_code=500, detail=str(replacement_error)) from replacement_error
+            if rollback_errors:
                 raise HTTPException(
                     status_code=500,
-                    detail="Document replacement failed; previous data was restored.",
-                ) from replacement_error
+                    detail=(
+                        "Document replacement failed and rollback was incomplete; "
+                        "database and vector consistency may be uncertain."
+                    ),
+                ) from rollback_errors[0]
+            if isinstance(replacement_error, DocumentReplacementError):
+                raise HTTPException(status_code=500, detail=str(replacement_error)) from replacement_error
+            raise HTTPException(
+                status_code=500,
+                detail="Document replacement failed; previous data was restored.",
+            ) from replacement_error
+
+        if previous_file_path and previous_file_path != str(stored_file_path.resolve()):
+            try:
+                _remove_stored_file(previous_file_path, document_name, current_user.id)
+            except (OSError, HTTPException):
+                logger.exception("Unable to remove the replaced original document file.")
 
         return {
             "message": "Document uploaded successfully.",
@@ -274,6 +362,13 @@ def upload_document(
     except Exception as exc:
         _record_document_failure(db, current_user.id, document_name, exc)
         raise HTTPException(status_code=500, detail="Document processing failed.") from exc
+    finally:
+        for path in (staging_path, stored_file_path if not replacement_committed else None):
+            if path is not None and path.exists():
+                try:
+                    path.unlink()
+                except OSError:
+                    logger.exception("Unable to clean up an uncommitted uploaded document file.")
 
 @router.get("/")
 def list_uploaded_documents(
@@ -286,6 +381,102 @@ def list_uploaded_documents(
         raise HTTPException(
             status_code=500,
             detail="Unable to retrieve documents."
+        ) from exc
+
+
+@router.get("/dashboard")
+def get_documents_dashboard(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        database_documents = db.scalars(
+            select(Document).where(Document.user_id == current_user.id)
+        ).all()
+        vector_documents = vector_store.list_documents(owner_id=current_user.id)
+
+        def as_utc(value):
+            if isinstance(value, str):
+                try:
+                    value = datetime.fromisoformat(value)
+                except ValueError:
+                    return None
+            if not isinstance(value, datetime):
+                return None
+            if value.tzinfo is None:
+                return value.replace(tzinfo=timezone.utc)
+            return value.astimezone(timezone.utc)
+
+        vector_by_name = {
+            item.get("document_name") or item.get("filename"): item
+            for item in vector_documents
+            if item.get("document_name") or item.get("filename")
+        }
+        documents_by_name = {}
+        processed_names = set()
+
+        for document in database_documents:
+            vector_document = vector_by_name.get(document.name, {})
+            created_at = as_utc(document.created_at)
+            status = document.status
+            documents_by_name[document.name] = {
+                "document_name": document.name,
+                "status": status,
+                "created_at": created_at.isoformat() if created_at else None,
+                "total_chunks": int(vector_document.get("total_chunks") or 0),
+            }
+            if status == DocumentStatus.COMPLETED.value:
+                processed_names.add(document.name)
+
+        for name, vector_document in vector_by_name.items():
+            if name in documents_by_name:
+                continue
+            created_at = as_utc(vector_document.get("created_at"))
+            documents_by_name[name] = {
+                "document_name": name,
+                "status": DocumentStatus.COMPLETED.value,
+                "created_at": created_at.isoformat() if created_at else None,
+                "total_chunks": int(vector_document.get("total_chunks") or 0),
+            }
+            processed_names.add(name)
+
+        def sort_time(document):
+            return as_utc(document["created_at"]) or datetime.min.replace(tzinfo=timezone.utc)
+
+        ordered_documents = sorted(
+            documents_by_name.values(),
+            key=lambda item: (sort_time(item), item["document_name"].casefold()),
+            reverse=True,
+        )
+        activity_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        recent_activity = [
+            {
+                "document_name": document["document_name"],
+                "status": document["status"],
+                "created_at": document["created_at"],
+            }
+            for document in ordered_documents[:5]
+        ]
+
+        return {
+            "total_documents": len(documents_by_name),
+            "processed_documents": len(processed_names),
+            "knowledge_chunks": sum(
+                int(document.get("total_chunks") or 0)
+                for document in vector_by_name.values()
+            ),
+            "recent_activity_count": sum(
+                1 for document in ordered_documents
+                if (created_at := sort_time(document)) >= activity_cutoff
+            ),
+            "recent_activity": recent_activity,
+            "recent_documents": ordered_documents[:5],
+        }
+    except Exception as exc:
+        logger.exception("Unable to retrieve document dashboard data.")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to retrieve document dashboard data.",
         ) from exc
 
 
@@ -310,6 +501,65 @@ def get_document_processing_status(
     }
 
 
+def _get_owned_original(
+    document_name: str,
+    user_id: int,
+    db: Session,
+) -> tuple[Document, Path]:
+    document = db.scalar(select(Document).where(
+        Document.user_id == user_id,
+        Document.name == document_name,
+    ))
+    if document is None:
+        raise HTTPException(status_code=404, detail="Original document not found.")
+    path = _stored_file_path(document.file_path, document.name, user_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Original document not found.")
+    return document, path
+
+
+@router.get("/{document_name}/view")
+def view_original_document(
+    document_name: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    document, path = _get_owned_original(document_name, current_user.id, db)
+    extension = Path(document.name).suffix.lower()
+    if extension == ".docx":
+        try:
+            pages = load_document(str(path))
+        except DocumentValidationError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Stored document preview could not be generated.",
+            ) from exc
+        return PlainTextResponse("\n\n".join(page["text"] for page in pages))
+
+    return FileResponse(
+        path,
+        filename=document.name,
+        media_type=_DOCUMENT_MEDIA_TYPES[extension],
+        content_disposition_type="inline",
+    )
+
+
+@router.get("/{document_name}/download")
+def download_original_document(
+    document_name: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    document, path = _get_owned_original(document_name, current_user.id, db)
+    extension = Path(document.name).suffix.lower()
+    return FileResponse(
+        path,
+        filename=document.name,
+        media_type=_DOCUMENT_MEDIA_TYPES[extension],
+        content_disposition_type="attachment",
+    )
+
+
 @router.get("/{document_name}")
 def get_document_details(
     document_name: str,
@@ -329,20 +579,39 @@ def delete_uploaded_document(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    record = db.scalar(select(Document).where(
+        Document.user_id == current_user.id,
+        Document.name == document_name,
+    ))
+    original_path = (
+        _stored_file_path(
+            record.file_path,
+            record.name,
+            current_user.id,
+            require_exists=False,
+        )
+        if record is not None
+        else None
+    )
     deleted_count = vector_store.delete_document(document_name, owner_id=current_user.id)
-    if deleted_count == 0:
+    if deleted_count == 0 and record is None:
         raise HTTPException(
             status_code=404,
             detail="Document not found."
         )
 
-    record = db.scalar(select(Document).where(
-        Document.user_id == current_user.id,
-        Document.name == document_name,
-    ))
     if record is not None:
         db.delete(record)
         db.commit()
+    if original_path is not None and original_path.exists():
+        try:
+            original_path.unlink()
+        except OSError as exc:
+            logger.exception("Unable to remove the deleted original document file.")
+            raise HTTPException(
+                status_code=500,
+                detail="Document was deleted but its original file could not be removed.",
+            ) from exc
 
     return {
         "message": "Document deleted successfully.",

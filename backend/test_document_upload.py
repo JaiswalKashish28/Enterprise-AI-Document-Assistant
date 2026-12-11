@@ -1,9 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+import uuid
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -28,14 +29,41 @@ class FakeDatabase:
         self.fail_commit = False
         self.commit_attempts = 0
         self.document = None
+        self.documents = []
         self.status_history = []
+        self.committed_state = None
 
-    def scalar(self, _statement):
-        return self.document
+    def scalar(self, statement):
+        params = statement.compile().params
+        requested_user = params.get("user_id_1")
+        requested_name = params.get("name_1")
+        for document in self.documents:
+            if requested_user is not None and requested_user != document.user_id:
+                continue
+            if requested_name is not None and requested_name != document.name:
+                continue
+            return document
+        return None
+
+    def scalars(self, statement):
+        requested_user = statement.compile().params.get("user_id_1")
+        documents = [
+            document for document in self.documents
+            if requested_user is None or requested_user == document.user_id
+        ]
+        return SimpleNamespace(all=lambda: documents)
 
     def add(self, record):
         self.added.append(record)
         self.document = record
+        if record not in self.documents:
+            self.documents.append(record)
+
+    def delete(self, record):
+        if self.document is record:
+            self.document = None
+        if record in self.documents:
+            self.documents.remove(record)
 
     def flush(self):
         pass
@@ -51,9 +79,18 @@ class FakeDatabase:
             if self.document.created_at is None:
                 self.document.created_at = datetime.now(timezone.utc)
             self.status_history.append(self.document.status)
+            self.committed_state = {
+                "status": self.document.status,
+                "error_message": self.document.error_message,
+                "total_chunks": self.document.total_chunks,
+                "file_path": self.document.file_path,
+            }
 
     def rollback(self):
         self.rollbacks += 1
+        if self.document is not None and self.committed_state is not None:
+            for name, value in self.committed_state.items():
+                setattr(self.document, name, value)
 
 
 class FakeEmbeddingService:
@@ -67,6 +104,9 @@ class FakeVectorStore:
         self.restores = []
         self.fail_restore = False
         self.fail_replace = False
+        self.delete_calls = []
+        self.documents = []
+        self.list_calls = []
 
     def replace_document(self, chunks, embeddings, owner_id):
         self.calls.append((chunks, embeddings, owner_id))
@@ -79,9 +119,20 @@ class FakeVectorStore:
         if self.fail_restore:
             raise RuntimeError("simulated ChromaDB restoration failure")
 
+    def delete_document(self, document_name, owner_id):
+        self.delete_calls.append((document_name, owner_id))
+        return 1 if owner_id == 731 else 0
+
+    def list_documents(self, owner_id):
+        self.list_calls.append(owner_id)
+        return [
+            document for document in self.documents
+            if document.get("user_id", document.get("owner_id", owner_id)) == owner_id
+        ]
+
 
 @pytest.fixture
-def upload_api(monkeypatch):
+def upload_api(monkeypatch, tmp_path):
     database = FakeDatabase()
     vector_store = FakeVectorStore()
     previous_overrides = app.dependency_overrides.copy()
@@ -91,6 +142,11 @@ def upload_api(monkeypatch):
 
     monkeypatch.setattr(document_routes, "embedding_service", FakeEmbeddingService())
     monkeypatch.setattr(document_routes, "vector_store", vector_store)
+    monkeypatch.setattr(
+        document_routes.settings,
+        "document_storage_dir",
+        tmp_path / "permanent-documents",
+    )
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=731)
     app.dependency_overrides[get_db] = override_get_db
 
@@ -100,6 +156,74 @@ def upload_api(monkeypatch):
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous_overrides)
+
+
+def test_dashboard_uses_owned_database_statuses_and_vector_chunk_counts(upload_api):
+    client, vector_store, database = upload_api
+    now = datetime.now(timezone.utc)
+    database.documents.extend([
+        SimpleNamespace(
+            id=1,
+            user_id=731,
+            name="ready.txt",
+            status="completed",
+            created_at=now - timedelta(hours=2),
+        ),
+        SimpleNamespace(
+            id=2,
+            user_id=731,
+            name="failed.txt",
+            status="failed",
+            created_at=now - timedelta(hours=3),
+        ),
+        SimpleNamespace(
+            id=3,
+            user_id=999,
+            name="private.txt",
+            status="completed",
+            created_at=now,
+        ),
+    ])
+    vector_store.documents.extend([
+        {
+            "document_name": "ready.txt",
+            "user_id": 731,
+            "total_chunks": 3,
+            "created_at": (now - timedelta(hours=2)).isoformat(),
+        },
+        {
+            "document_name": "legacy.txt",
+            "user_id": 731,
+            "total_chunks": 2,
+            "created_at": (now - timedelta(hours=1)).isoformat(),
+        },
+        {
+            "document_name": "private.txt",
+            "user_id": 999,
+            "total_chunks": 50,
+            "created_at": now.isoformat(),
+        },
+    ])
+
+    response = client.get("/api/documents/dashboard")
+
+    assert response.status_code == 200
+    dashboard = response.json()
+    assert dashboard["total_documents"] == 3
+    assert dashboard["processed_documents"] == 2
+    assert dashboard["knowledge_chunks"] == 5
+    assert dashboard["recent_activity_count"] == 3
+    assert [item["document_name"] for item in dashboard["recent_documents"]] == [
+        "legacy.txt",
+        "ready.txt",
+        "failed.txt",
+    ]
+    assert dashboard["recent_activity"][-1]["status"] == "failed"
+    assert all(
+        item["document_name"] != "private.txt"
+        for item in dashboard["recent_documents"] + dashboard["recent_activity"]
+    )
+    assert vector_store.list_calls == [731]
 
 
 @pytest.mark.parametrize("filename,media_type", [
@@ -129,6 +253,12 @@ def test_upload_accepts_valid_supported_documents(upload_api, filename, media_ty
     assert all(chunk["filename"] == filename for chunk in stored_chunks)
     assert all(chunk["chunk_index"] == chunk["chunk_id"] for chunk in stored_chunks)
     assert all(chunk["created_at"] == database.document.created_at.isoformat() for chunk in stored_chunks)
+    original_path = Path(database.document.file_path)
+    assert original_path.is_file()
+    assert original_path.parent.name == "731"
+    assert original_path.name != filename
+    assert uuid.UUID(original_path.stem)
+    assert original_path.suffix == Path(filename).suffix
     assert database.commits == 3
     assert database.document.status == "completed"
     assert database.status_history == ["pending", "processing", "completed"]
@@ -136,6 +266,157 @@ def test_upload_accepts_valid_supported_documents(upload_api, filename, media_ty
     status_response = client.get(f"/api/documents/{filename}/status")
     assert status_response.status_code == 200
     assert status_response.json()["status"] == "completed"
+
+
+@pytest.mark.parametrize("filename,media_type", [
+    ("company_policy.pdf", "application/pdf"),
+    (
+        "company_policy.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    ("company_policy.txt", "text/plain"),
+])
+def test_original_documents_can_be_viewed_and_downloaded(upload_api, filename, media_type):
+    client, _vector_store, _database = upload_api
+    content = (SAMPLE_DOCUMENTS / filename).read_bytes()
+    upload_response = client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, media_type)},
+    )
+    assert upload_response.status_code == 200
+
+    view_response = client.get(f"/api/documents/{filename}/view")
+    download_response = client.get(f"/api/documents/{filename}/download")
+
+    assert view_response.status_code == 200
+    assert download_response.status_code == 200
+    if filename.endswith(".docx"):
+        assert view_response.headers["content-type"].startswith("text/plain")
+        assert b"COMPANY LEAVE POLICY" in view_response.content
+    else:
+        assert view_response.headers["content-type"].startswith(media_type)
+        assert "inline" in view_response.headers["content-disposition"]
+        assert view_response.content == content
+    assert download_response.content == content
+    assert "attachment" in download_response.headers["content-disposition"]
+    assert filename in download_response.headers["content-disposition"]
+
+
+def test_original_document_routes_enforce_user_ownership(upload_api):
+    client, vector_store, database = upload_api
+    filename = "company_policy.txt"
+    content = (SAMPLE_DOCUMENTS / filename).read_bytes()
+    client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, "text/plain")},
+    )
+    original_path = Path(database.document.file_path)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=732)
+
+    assert client.get(f"/api/documents/{filename}/view").status_code == 404
+    assert client.get(f"/api/documents/{filename}/download").status_code == 404
+    assert client.delete(f"/api/documents/{filename}").status_code == 404
+    assert original_path.is_file()
+    assert vector_store.delete_calls == [(filename, 732)]
+
+
+def test_original_document_routes_reject_paths_outside_user_storage(upload_api, tmp_path):
+    client, _vector_store, database = upload_api
+    filename = "company_policy.txt"
+    content = (SAMPLE_DOCUMENTS / filename).read_bytes()
+    client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, "text/plain")},
+    )
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("must not be served", encoding="utf-8")
+    database.document.file_path = str(outside_file)
+
+    response = client.get(f"/api/documents/{filename}/download")
+
+    assert response.status_code == 404
+    assert outside_file.read_text(encoding="utf-8") == "must not be served"
+
+
+def test_reupload_replaces_original_file_without_leaving_orphans(upload_api):
+    client, _vector_store, database = upload_api
+    filename = "company_policy.txt"
+    content = (SAMPLE_DOCUMENTS / filename).read_bytes()
+
+    first_response = client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, "text/plain")},
+    )
+    assert first_response.status_code == 200
+    first_path = Path(database.document.file_path)
+    second_response = client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, "text/plain")},
+    )
+    assert second_response.status_code == 200
+    second_path = Path(database.document.file_path)
+
+    user_directory = Path(document_routes.settings.document_storage_dir) / "731"
+    files = list(user_directory.iterdir())
+    assert first_path != second_path
+    assert not first_path.exists()
+    assert len(files) == 1
+    assert files[0] == second_path
+    assert files[0].is_file()
+
+
+def test_failed_reupload_keeps_previous_original_and_removes_staged_file(upload_api):
+    client, vector_store, database = upload_api
+    filename = "company_policy.txt"
+    content = (SAMPLE_DOCUMENTS / filename).read_bytes()
+    first_response = client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, "text/plain")},
+    )
+    assert first_response.status_code == 200
+    previous_path = Path(database.document.file_path)
+    vector_store.fail_replace = True
+
+    failed_response = client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, "text/plain")},
+    )
+
+    assert failed_response.status_code == 500
+    assert Path(database.document.file_path) == previous_path
+    assert previous_path.is_file()
+    assert list(previous_path.parent.iterdir()) == [previous_path]
+
+
+def test_invalid_upload_does_not_leave_a_persisted_original(upload_api):
+    client, _vector_store, _database = upload_api
+
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("invalid.txt", b"\x00", "text/plain")},
+    )
+
+    assert response.status_code == 415
+    user_directory = Path(document_routes.settings.document_storage_dir) / "731"
+    assert list(user_directory.iterdir()) == []
+
+
+def test_delete_removes_original_file_and_document_record(upload_api):
+    client, vector_store, database = upload_api
+    filename = "company_policy.txt"
+    content = (SAMPLE_DOCUMENTS / filename).read_bytes()
+    client.post(
+        "/api/documents/upload",
+        files={"file": (filename, content, "text/plain")},
+    )
+    original_path = Path(database.document.file_path)
+
+    response = client.delete(f"/api/documents/{filename}")
+
+    assert response.status_code == 200
+    assert not original_path.exists()
+    assert database.document is None
+    assert vector_store.delete_calls == [(filename, 731)]
 
 
 def test_upload_rejects_files_over_configured_limit(upload_api, monkeypatch):

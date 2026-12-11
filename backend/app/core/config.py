@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     brevo_request_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     frontend_url: str = "http://localhost:5173"
     document_max_upload_size_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
+    document_storage_dir: Path = BACKEND_DIR / "storage" / "documents"
 
 
 settings = Settings()
